@@ -1,7 +1,9 @@
 import React, { useState } from "react";
-import { Activity, AlertTriangle, BarChart3, CheckCircle2, KeyRound, Play, RotateCcw, Shield, Zap } from "lucide-react";
+import { Activity, AlertTriangle, BarChart3, CheckCircle2, Flame, KeyRound, Play, RotateCcw, Shield, Zap } from "lucide-react";
 import { ChaosConfig } from "./engine/resilience";
 import { DagNodeState, ExecutionSnapshot, RunReport, runVeriFlowDAG } from "./engine/orchestrator";
+import { DagTopologyCanvas } from "./components/DagTopologyCanvas";
+import { LatencyWaterfall } from "./components/LatencyWaterfall";
 import benchmarkData from "./engine/real_benchmark.json";
 
 const PRESET_GOALS = [
@@ -15,10 +17,10 @@ export default function App() {
   const [chaos, setChaos] = useState<ChaosConfig>({
     injectTimeout: true,
     injectRateLimit429: true,
-    injectMalformedJson: false,
+    injectMalformedJson: true,
     injectEmptyPayload: false,
     enableResilience: true,
-    timeoutMs: 1800,
+    timeoutMs: 1600,
     maxRetries: 2,
   });
 
@@ -26,16 +28,19 @@ export default function App() {
   const [liveNodes, setLiveNodes] = useState<DagNodeState[]>([]);
   const [liveTrace, setLiveTrace] = useState<ExecutionSnapshot[]>([]);
   const [report, setReport] = useState<RunReport | null>(null);
+  const [abCompare, setAbCompare] = useState<{ naive: RunReport; resilient: RunReport } | null>(null);
   const [replayIdx, setReplayIdx] = useState<number | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const [showByok, setShowByok] = useState(false);
   const [endpoint, setEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
   const [model, setModel] = useState("openai/gpt-4o-mini");
   const [apiKey, setApiKey] = useState("");
 
-  const handleRun = async () => {
+  const handleRunSingle = async () => {
     setRunning(true);
     setReplayIdx(null);
+    setAbCompare(null);
     setReport(null);
     setLiveTrace([]);
     const res = await runVeriFlowDAG(
@@ -52,8 +57,41 @@ export default function App() {
     setRunning(false);
   };
 
+  // Hero 1-click Side-by-Side A/B Chaos Shootout (Naive Unprotected vs VeriFlow Guarded!)
+  const handleRunAbShootout = async () => {
+    setRunning(true);
+    setReplayIdx(null);
+    setReport(null);
+    setAbCompare(null);
+    setLiveTrace([]);
+
+    const faultPack: ChaosConfig = {
+      ...chaos,
+      injectTimeout: true,
+      injectRateLimit429: true,
+      injectMalformedJson: true,
+    };
+    const [naiveRes, vfRes] = await Promise.all([
+      runVeriFlowDAG(goal, { ...faultPack, enableResilience: false }, null, () => {}),
+      runVeriFlowDAG(
+        goal,
+        { ...faultPack, enableResilience: true },
+        apiKey.trim() ? { endpoint, model, apiKey: apiKey.trim() } : null,
+        (nodes, snap) => {
+          setLiveNodes(nodes);
+          setLiveTrace((prev) => [...prev, snap]);
+        }
+      ),
+    ]);
+    setAbCompare({ naive: naiveRes, resilient: vfRes });
+    setReport(vfRes);
+    setLiveNodes(vfRes.nodes);
+    setRunning(false);
+  };
+
   const displayedNodes =
     replayIdx !== null && liveTrace[replayIdx] ? liveTrace[replayIdx].nodes : liveNodes;
+  const inspectedNode = displayedNodes.find((n) => n.id === selectedNodeId) || null;
 
   return (
     <div className="shell">
@@ -62,27 +100,51 @@ export default function App() {
           <div className="logo-badge">VF</div>
           <div>
             <h1 style={{ margin: 0, fontSize: 22 }}>VeriFlow</h1>
-            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              Fault-Tolerant Multi-Agent DAG Runtime · Live Chaos Injection &amp; Deterministic State Replay
+            <div style={{ fontSize: 12, color: "var(--muted)", fontFamily: "var(--font-mono)" }}>
+              FAULT-TOLERANT MULTI-AGENT DAG RUNTIME · LIVE CHAOS &amp; DETERMINISTIC REPLAY
             </div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-ghost" onClick={() => setShowByok((s) => !s)}>
-            <KeyRound size={14} /> {apiKey ? "BYOK LLM Active" : "Optional BYOK LLM"}
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <button className="btn btn-shootout" disabled={running} onClick={handleRunAbShootout}>
+            <Flame size={15} /> {running ? "Running Chaos Shootout..." : "1-Click Live A/B Chaos Shootout"}
           </button>
-          <span className="pill succeeded" style={{ alignSelf: "center", padding: "6px 10px" }}>
-            Zyrelyx 2026 Original Build
-          </span>
+          <button className="btn btn-ghost" onClick={() => setShowByok((s) => !s)}>
+            <KeyRound size={14} /> {apiKey ? "BYOK Active" : "BYOK LLM"}
+          </button>
         </div>
       </header>
+
+      {/* SIDE-BY-SIDE A/B SHOOTOUT BANNER */}
+      {abCompare && (
+        <div className="ab-banner">
+          <div className="ab-side bad">
+            <div className="mono" style={{ fontSize: 11, color: "var(--rose)", fontWeight: 700 }}>
+              A · NAIVE UNPROTECTED AGENT (SAME LIVE FAULTS)
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, margin: "4px 0", color: "var(--rose)" }}>
+              {abCompare.naive.status} ({abCompare.naive.hardFailures}/3 Tools Crashed)
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>{abCompare.naive.verifierVerdict}</div>
+          </div>
+          <div className="ab-side good">
+            <div className="mono" style={{ fontSize: 11, color: "var(--emerald)", fontWeight: 700 }}>
+              B · VERIFLOW RESILIENT RUNTIME (CIRCUIT + RETRY + FALLBACK)
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, margin: "4px 0", color: "var(--emerald)" }}>
+              {abCompare.resilient.status} ({abCompare.resilient.primarySuccesses} Primary + {abCompare.resilient.fallbackRecoveries} Fallback)
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>{abCompare.resilient.verifierVerdict}</div>
+          </div>
+        </div>
+      )}
 
       <div className="grid-main">
         {/* LEFT CONTROL TOWER */}
         <aside style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div className="card">
             <h2 className="card-title">
-              <Zap size={15} /> Mission Prompt
+              <Zap size={15} /> Mission Control
             </h2>
             <div className="preset-row">
               {PRESET_GOALS.map((p) => (
@@ -94,9 +156,9 @@ export default function App() {
             <textarea className="textarea" value={goal} onChange={(e) => setGoal(e.target.value)} />
 
             {showByok && (
-              <div style={{ marginBottom: 10, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+              <div style={{ marginBottom: 10, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
                 <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 6 }}>
-                  Optional: leave empty for zero-key live tool orchestration + deterministic synthesizer.
+                  Optional: runs live public tool APIs with zero key, or add BYOK LLM synthesis.
                 </div>
                 <input className="input" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="OpenAI-compatible endpoint" />
                 <input className="input" value={model} onChange={(e) => setModel(e.target.value)} placeholder="Model slug" />
@@ -104,81 +166,52 @@ export default function App() {
               </div>
             )}
 
-            <button className="btn btn-primary" disabled={running || !goal.trim()} onClick={handleRun}>
-              <Play size={15} /> {running ? "Executing Multi-Agent DAG..." : "Launch Live DAG Execution"}
+            <button className="btn btn-primary" disabled={running || !goal.trim()} onClick={handleRunSingle}>
+              <Play size={15} /> {running ? "Executing DAG..." : "Execute Single Run"}
             </button>
           </div>
 
           <div className="card">
             <h2 className="card-title" style={{ color: "var(--amber)" }}>
-              <AlertTriangle size={15} /> Live Chaos Fault Injector
+              <AlertTriangle size={15} /> Chaos Fault Matrix
             </h2>
-            <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--muted)" }}>
-              Inject real production faults into live tool workers, then toggle Resilience ON vs OFF to compare recovery vs. fail-closed abort.
-            </p>
-
             <label className="toggle-row safe">
               <span>
                 <strong>VeriFlow Guardrails</strong>
-                <div style={{ fontSize: 11, color: "var(--muted)" }}>Retry + Circuit Breaker + Fallback</div>
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>Backoff + Breaker + Fallback</div>
               </span>
-              <input
-                type="checkbox"
-                checked={chaos.enableResilience}
-                onChange={(e) => setChaos((c) => ({ ...c, enableResilience: e.target.checked }))}
-              />
+              <input type="checkbox" checked={chaos.enableResilience} onChange={(e) => setChaos((c) => ({ ...c, enableResilience: e.target.checked }))} />
             </label>
-
             <label className="toggle-row danger">
               <span>Inject Wiki SLA Timeout (&gt;{chaos.timeoutMs}ms)</span>
-              <input
-                type="checkbox"
-                checked={chaos.injectTimeout}
-                onChange={(e) => setChaos((c) => ({ ...c, injectTimeout: e.target.checked }))}
-              />
+              <input type="checkbox" checked={chaos.injectTimeout} onChange={(e) => setChaos((c) => ({ ...c, injectTimeout: e.target.checked }))} />
             </label>
-
             <label className="toggle-row danger">
-              <span>Inject HN HTTP 429 Rate Limit</span>
-              <input
-                type="checkbox"
-                checked={chaos.injectRateLimit429}
-                onChange={(e) => setChaos((c) => ({ ...c, injectRateLimit429: e.target.checked }))}
-              />
+              <span>Inject HN HTTP 429 Rate Storm</span>
+              <input type="checkbox" checked={chaos.injectRateLimit429} onChange={(e) => setChaos((c) => ({ ...c, injectRateLimit429: e.target.checked }))} />
             </label>
-
             <label className="toggle-row danger">
-              <span>Inject GitHub 502 Malformed HTML/JSON</span>
-              <input
-                type="checkbox"
-                checked={chaos.injectMalformedJson}
-                onChange={(e) => setChaos((c) => ({ ...c, injectMalformedJson: e.target.checked }))}
-              />
+              <span>Inject GitHub 502 Malformed JSON</span>
+              <input type="checkbox" checked={chaos.injectMalformedJson} onChange={(e) => setChaos((c) => ({ ...c, injectMalformedJson: e.target.checked }))} />
             </label>
-
             <label className="toggle-row danger">
-              <span>Inject Empty Tool Response Contract Violation</span>
-              <input
-                type="checkbox"
-                checked={chaos.injectEmptyPayload}
-                onChange={(e) => setChaos((c) => ({ ...c, injectEmptyPayload: e.target.checked }))}
-              />
+              <span>Inject Empty Result Contract Fault</span>
+              <input type="checkbox" checked={chaos.injectEmptyPayload} onChange={(e) => setChaos((c) => ({ ...c, injectEmptyPayload: e.target.checked }))} />
             </label>
           </div>
         </aside>
 
         {/* RIGHT OBSERVABILITY STAGE */}
         <main style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {/* LIVE KPI STRIP */}
           <div className="metrics-strip">
             <div className="metric-box">
-              <div className="metric-label">Run Status</div>
-              <div className="metric-val" style={{ fontSize: 15, color: report?.status === "FAILED_UNHANDLED" ? "var(--rose)" : "var(--emerald)" }}>
-                {running ? "RUNNING" : report ? report.status : "READY"}
+              <div className="metric-label">Runtime Status</div>
+              <div className="metric-val" style={{ fontSize: 14, color: report?.status === "FAILED_UNHANDLED" ? "var(--rose)" : "var(--emerald)" }}>
+                {running ? "EXECUTING" : report ? report.status : "STANDBY"}
               </div>
             </div>
             <div className="metric-box">
-              <div className="metric-label">End-to-End Latency</div>
+              <div className="metric-label">Total Wall Time</div>
               <div className="metric-val">{report ? `${report.totalMs}ms` : "—"}</div>
             </div>
             <div className="metric-box">
@@ -188,124 +221,120 @@ export default function App() {
               </div>
             </div>
             <div className="metric-box">
-              <div className="metric-label">Hard Failures</div>
+              <div className="metric-label">Unhandled Crashes</div>
               <div className="metric-val" style={{ color: report && report.hardFailures > 0 ? "var(--rose)" : "var(--emerald)" }}>
                 {report ? report.hardFailures : "0"}
               </div>
             </div>
           </div>
 
-          {/* LIVE MULTI-AGENT DAG TOPOLOGY */}
+          {/* LIVE INTERACTIVE SVG DAG TOPOLOGY */}
           <div className="card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
               <h2 className="card-title" style={{ margin: 0 }}>
-                <Shield size={15} /> Multi-Agent Execution DAG {replayIdx !== null ? `(Replaying Step #${replayIdx + 1})` : "(Live)"}
+                <Shield size={15} /> Live Multi-Agent SVG Topology {replayIdx !== null ? `(Time-Travel Step #${replayIdx + 1})` : "(Click any node to inspect trace)"}
               </h2>
               {replayIdx !== null && (
                 <button className="btn btn-ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => setReplayIdx(null)}>
-                  <RotateCcw size={13} /> Return to Live State
+                  <RotateCcw size={13} /> Live View
                 </button>
               )}
             </div>
 
-            {displayedNodes.length === 0 ? (
-              <p style={{ color: "var(--muted)", fontSize: 13.5, margin: 0 }}>
-                Click <strong>Launch Live DAG Execution</strong> to observe real parallel tool workers (Wikipedia, HackerNews Algolia, GitHub Search) executing under your chosen Chaos Injection settings.
-              </p>
-            ) : (
-              <div className="dag-grid">
-                {displayedNodes.map((n) => (
-                  <div key={n.id} className={`dag-node ${n.status}`}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                      <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>
-                        {n.agentRole.toUpperCase()}
-                      </span>
-                      <span className={`pill ${n.status}`}>{n.status}</span>
-                    </div>
-                    <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>{n.label}</div>
-                    <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginBottom: 6 }}>
-                      {n.latencyMs}ms · Breaker: <strong style={{ color: n.circuitState === "OPEN" ? "var(--rose)" : "var(--emerald)" }}>{n.circuitState}</strong>
-                    </div>
-                    {n.note && <div style={{ fontSize: 12, color: "var(--text)", opacity: 0.9 }}>{n.note}</div>}
-                    {n.events.length > 0 && (
-                      <div className="mono" style={{ marginTop: 8, paddingTop: 6, borderTop: "1px dashed var(--border)", fontSize: 10.5, color: "var(--muted)" }}>
-                        {n.events.map((ev, i) => (
-                          <div key={i}>
-                            #{ev.attempt} [{ev.status}] {ev.elapsedMs}ms{ev.backoffMs ? ` -> backoff ${ev.backoffMs}ms` : ""}
-                            {ev.error ? ` (${ev.error.slice(0, 44)})` : ""}
-                          </div>
-                        ))}
+            <DagTopologyCanvas nodes={displayedNodes} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} />
+
+            {inspectedNode && (
+              <div className="inspector-drawer">
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                  <strong>
+                    Node Inspector: {inspectedNode.label} ({inspectedNode.status.toUpperCase()})
+                  </strong>
+                  <span className="mono" style={{ fontSize: 11.5, color: "var(--cyan)" }}>
+                    Circuit: {inspectedNode.circuitState} · {inspectedNode.latencyMs}ms
+                  </span>
+                </div>
+                {inspectedNode.note && <div style={{ fontSize: 12.5, marginBottom: 6 }}>{inspectedNode.note}</div>}
+                {inspectedNode.events.length > 0 && (
+                  <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                    {inspectedNode.events.map((ev, i) => (
+                      <div key={i}>
+                        Attempt #{ev.attempt} [{ev.status.toUpperCase()}] {ev.elapsedMs}ms
+                        {ev.backoffMs ? ` → Jitter Backoff ${ev.backoffMs}ms` : ""}
+                        {ev.error ? ` · ${ev.error}` : ""}
                       </div>
-                    )}
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             )}
           </div>
 
-          {/* TIME-TRAVEL STATE REPLAY TIMELINE */}
-          {liveTrace.length > 0 && (
-            <div className="card">
-              <h2 className="card-title">
-                <Activity size={15} /> Deterministic State Replay Ledger (Click any checkpoint to inspect DAG state)
-              </h2>
-              <div className="trace-list">
-                {liveTrace.map((snap, idx) => (
-                  <div
-                    key={snap.stepIndex}
-                    className={`trace-item ${replayIdx === idx ? "active-replay" : ""}`}
-                    onClick={() => setReplayIdx(idx)}
-                  >
-                    <span style={{ color: "var(--cyan)" }}>[{snap.timestamp}]</span>{" "}
-                    <strong style={{ color: "var(--indigo)" }}>{snap.phase}</strong> — {snap.message}
-                  </div>
-                ))}
+          {/* WATERFALL + REPLAY LEDGER SPLIT */}
+          {displayedNodes.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              <div className="card">
+                <h2 className="card-title">
+                  <Activity size={15} /> OpenTelemetry Latency Waterfall
+                </h2>
+                <LatencyWaterfall nodes={displayedNodes} totalMs={report?.totalMs || 500} />
+              </div>
+
+              <div className="card">
+                <h2 className="card-title">
+                  <RotateCcw size={15} /> Deterministic State Replay
+                </h2>
+                <div className="trace-list">
+                  {liveTrace.map((snap, idx) => (
+                    <div
+                      key={snap.stepIndex}
+                      className={`trace-item ${replayIdx === idx ? "active-replay" : ""}`}
+                      onClick={() => setReplayIdx(idx)}
+                    >
+                      <span style={{ color: "var(--cyan)" }}>[{snap.timestamp}]</span>{" "}
+                      <strong style={{ color: "var(--indigo)" }}>{snap.phase}</strong> — {snap.message}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}
 
-          {/* GROUNDED SYNTHESIS OUTPUT */}
           {report && (
             <div className="card">
               <h2 className="card-title" style={{ color: report.status === "FAILED_UNHANDLED" ? "var(--rose)" : "var(--emerald)" }}>
-                <CheckCircle2 size={15} /> Skeptic-Verified Output Brief
+                <CheckCircle2 size={15} /> Skeptic-Verified Grounded Synthesis
               </h2>
               <div className="synthesis-box">{report.synthesisMarkdown}</div>
             </div>
           )}
 
-          {/* REAL MEASURED CHAOS BENCHMARK */}
+          {/* VISUAL BAR CHART OF 120 REAL MEASURED NODE BENCHMARK TRIALS */}
           <div className="card">
             <h2 className="card-title">
-              <BarChart3 size={15} /> Measured Chaos Stress Benchmark ({benchmarkData.totalMeasuredTrials} Real Node.js Trials — Zero Fabrication)
+              <BarChart3 size={15} /> 120 Real Measured Chaos Benchmark Trials (Zero Fabrication)
             </h2>
-            <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--muted)" }}>
-              Reproducible via <span className="mono">npm run bench</span> · Measured on {benchmarkData.nodeVersion} at {benchmarkData.measuredAt.slice(0, 19)}Z.
-            </p>
-            <table className="bench-table">
-              <thead>
-                <tr>
-                  <th>Fault Scenario</th>
-                  <th>Naive Agent Pass</th>
-                  <th>VeriFlow Pass</th>
-                  <th>VeriFlow Avg Latency</th>
-                  <th>Avg Retries / Fallbacks</th>
-                </tr>
-              </thead>
-              <tbody>
-                {benchmarkData.scenarios.map((row) => (
-                  <tr key={row.scenario}>
-                    <td>{row.scenario}</td>
-                    <td style={{ color: row.naivePassRatePct < 100 ? "var(--rose)" : "var(--emerald)" }}>{row.naivePassRatePct}%</td>
-                    <td style={{ color: "var(--emerald)", fontWeight: 700 }}>{row.veriflowPassRatePct}%</td>
-                    <td>{row.veriflowAvgMs}ms</td>
-                    <td>
-                      {row.veriflowAvgRetries} / {row.veriflowAvgFallbacks}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 12 }}>
+              {benchmarkData.scenarios.map((row) => (
+                <div key={row.scenario} className="bench-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+                    <strong className="mono" style={{ fontSize: 12.5 }}>{row.scenario}</strong>
+                    <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                      {row.veriflowAvgMs}ms · {row.veriflowAvgRetries}r/{row.veriflowAvgFallbacks}fb
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 3 }}>Naive Agent: {row.naivePassRatePct}%</div>
+                  <div className="bar-track">
+                    <div className="bar-fill naive" style={{ width: `${Math.max(4, row.naivePassRatePct)}%` }} />
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--emerald)", marginTop: 6, marginBottom: 3 }}>
+                    VeriFlow Resilient: <strong>{row.veriflowPassRatePct}%</strong>
+                  </div>
+                  <div className="bar-track">
+                    <div className="bar-fill vf" style={{ width: `${row.veriflowPassRatePct}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </main>
       </div>
