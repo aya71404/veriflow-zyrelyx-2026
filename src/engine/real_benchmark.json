@@ -1,0 +1,47 @@
+{
+  "measuredAt": "2026-12-11T11:21:18.445Z",
+  "nodeVersion": "v26.13.0",
+  "totalMeasuredTrials": 120,
+  "scenarios": [
+    {
+      "scenario": "timeout_storm",
+      "trials": 15,
+      "naivePassRatePct": 100,
+      "veriflowPassRatePct": 100,
+      "naiveAvgMs": 124.49,
+      "veriflowAvgMs": 140.88,
+      "veriflowAvgRetries": 2,
+      "veriflowAvgFallbacks": 0
+    },
+    {
+      "scenario": "rate_limit_429",
+      "trials": 15,
+      "naivePassRatePct": 0,
+      "veriflowPassRatePct": 100,
+      "naiveAvgMs": 15.56,
+      "veriflowAvgMs": 62.22,
+      "veriflowAvgRetries": 2,
+      "veriflowAvgFallbacks": 0
+    },
+    {
+      "scenario": "malformed_json",
+      "trials": 15,
+      "naivePassRatePct": 100,
+      "veriflowPassRatePct": 100,
+      "naiveAvgMs": 15.63,
+      "veriflowAvgMs": 46.9,
+      "veriflowAvgRetries": 2,
+      "veriflowAvgFallbacks": 0
+    },
+    {
+      "scenario": "cascading_outage",
+      "trials": 15,
+      "naivePassRatePct": 0,
+      "veriflowPassRatePct": 100,
+      "naiveAvgMs": 30.91,
+      "veriflowAvgMs": 109.09,
+      "veriflowAvgRetries": 4,
+      "veriflowAvgFallbacks": 2
+    }
+  ]
+}
