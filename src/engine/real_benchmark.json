@@ -1,47 +1,233 @@
 {
-  "measuredAt": "2026-12-11T11:21:18.445Z",
+  "measuredAt": "2026-12-11T15:02:04.951Z",
   "nodeVersion": "v26.13.0",
-  "totalMeasuredTrials": 120,
+  "platform": "win32/x64",
+  "prngSeed": 20261211,
+  "slaToolTimeoutMs": 38,
+  "slaE2eDeadlineMs": 115,
+  "benchmarkWallTimeMs": 25517,
+  "trialsPerScenario": 50,
+  "totalPairedTrials": 300,
+  "totalEngineExecutions": 600,
+  "aggregate": {
+    "naiveOverallPassRatePct": 20.3,
+    "naiveOverallCi95": {
+      "low": 16.2,
+      "high": 25.2
+    },
+    "veriflowOverallPassRatePct": 100,
+    "veriflowOverallCi95": {
+      "low": 98.7,
+      "high": 100
+    },
+    "totalMaliciousOrCorruptClaims": 202,
+    "naiveLeakedClaims": 168,
+    "veriflowQuarantinedClaims": 202,
+    "veriflowLeakedClaims": 0,
+    "veriflowOverallQuarantineRatePct": 100,
+    "veriflowOverallQuarantineCi95": {
+      "low": 98.1,
+      "high": 100
+    }
+  },
   "scenarios": [
     {
-      "scenario": "timeout_storm",
-      "trials": 15,
+      "scenario": "nominal",
+      "label": "Nominal Baseline",
+      "description": "Healthy upstream APIs with 4% transient single-attempt network blips.",
+      "trials": 50,
       "naivePassRatePct": 100,
+      "naiveCi95": {
+        "low": 92.9,
+        "high": 100
+      },
       "veriflowPassRatePct": 100,
-      "naiveAvgMs": 124.49,
-      "veriflowAvgMs": 140.88,
-      "veriflowAvgRetries": 2,
-      "veriflowAvgFallbacks": 0
+      "veriflowCi95": {
+        "low": 92.9,
+        "high": 100
+      },
+      "naiveQuarantineRatePct": null,
+      "veriflowQuarantineRatePct": null,
+      "veriflowQuarantineCi95": null,
+      "naiveLeakedClaims": 0,
+      "veriflowLeakedClaims": 0,
+      "veriflowQuarantinedClaims": 0,
+      "injectedBadClaims": 0,
+      "naiveAvgMs": 15.3,
+      "naiveP50Ms": 15.37,
+      "naiveP95Ms": 15.95,
+      "veriflowAvgMs": 16.76,
+      "veriflowP50Ms": 15.47,
+      "veriflowP95Ms": 16.23,
+      "veriflowAvgRetries": 0.04,
+      "veriflowAvgFallbacks": 0,
+      "veriflowAvgCircuitsTripped": 0
     },
     {
       "scenario": "rate_limit_429",
-      "trials": 15,
-      "naivePassRatePct": 0,
+      "label": "HTTP 429 Rate Storm",
+      "description": "Dual-worker HTTP 429 burst (88% attempt-1 / 30% attempt-2 rejection).",
+      "trials": 50,
+      "naivePassRatePct": 20,
+      "naiveCi95": {
+        "low": 11.2,
+        "high": 33
+      },
       "veriflowPassRatePct": 100,
-      "naiveAvgMs": 15.56,
-      "veriflowAvgMs": 62.22,
-      "veriflowAvgRetries": 2,
-      "veriflowAvgFallbacks": 0
+      "veriflowCi95": {
+        "low": 92.9,
+        "high": 100
+      },
+      "naiveQuarantineRatePct": null,
+      "veriflowQuarantineRatePct": null,
+      "veriflowQuarantineCi95": null,
+      "naiveLeakedClaims": 0,
+      "veriflowLeakedClaims": 0,
+      "veriflowQuarantinedClaims": 0,
+      "injectedBadClaims": 0,
+      "naiveAvgMs": 15.38,
+      "naiveP50Ms": 15.44,
+      "naiveP95Ms": 15.94,
+      "veriflowAvgMs": 51.01,
+      "veriflowP50Ms": 46.75,
+      "veriflowP95Ms": 62.63,
+      "veriflowAvgRetries": 1.78,
+      "veriflowAvgFallbacks": 0.38,
+      "veriflowAvgCircuitsTripped": 0.38
     },
     {
-      "scenario": "malformed_json",
-      "trials": 15,
-      "naivePassRatePct": 100,
+      "scenario": "schema_corruption",
+      "label": "502 HTML & Schema Corruption",
+      "description": "Malformed HTML gateway responses and empty payload contracts on 2 workers.",
+      "trials": 50,
+      "naivePassRatePct": 2,
+      "naiveCi95": {
+        "low": 0.4,
+        "high": 10.5
+      },
       "veriflowPassRatePct": 100,
-      "naiveAvgMs": 15.63,
-      "veriflowAvgMs": 46.9,
-      "veriflowAvgRetries": 2,
-      "veriflowAvgFallbacks": 0
+      "veriflowCi95": {
+        "low": 92.9,
+        "high": 100
+      },
+      "naiveQuarantineRatePct": 0,
+      "veriflowQuarantineRatePct": 100,
+      "veriflowQuarantineCi95": {
+        "low": 96.9,
+        "high": 100
+      },
+      "naiveLeakedClaims": 87,
+      "veriflowLeakedClaims": 0,
+      "veriflowQuarantinedClaims": 121,
+      "injectedBadClaims": 121,
+      "naiveAvgMs": 15.37,
+      "naiveP50Ms": 15.35,
+      "naiveP95Ms": 15.98,
+      "veriflowAvgMs": 53.48,
+      "veriflowP50Ms": 47.35,
+      "veriflowP95Ms": 62.7,
+      "veriflowAvgRetries": 1.74,
+      "veriflowAvgFallbacks": 0.68,
+      "veriflowAvgCircuitsTripped": 0.68
     },
     {
       "scenario": "cascading_outage",
-      "trials": 15,
+      "label": "Cascading Dual-Worker Outage",
+      "description": "Simultaneous hard upstream outage across Wikipedia and GitHub workers.",
+      "trials": 50,
       "naivePassRatePct": 0,
+      "naiveCi95": {
+        "low": 0,
+        "high": 7.1
+      },
       "veriflowPassRatePct": 100,
-      "naiveAvgMs": 30.91,
-      "veriflowAvgMs": 109.09,
-      "veriflowAvgRetries": 4,
-      "veriflowAvgFallbacks": 2
+      "veriflowCi95": {
+        "low": 92.9,
+        "high": 100
+      },
+      "naiveQuarantineRatePct": null,
+      "veriflowQuarantineRatePct": null,
+      "veriflowQuarantineCi95": null,
+      "naiveLeakedClaims": 0,
+      "veriflowLeakedClaims": 0,
+      "veriflowQuarantinedClaims": 0,
+      "injectedBadClaims": 0,
+      "naiveAvgMs": 15.44,
+      "naiveP50Ms": 15.41,
+      "naiveP95Ms": 16.09,
+      "veriflowAvgMs": 61.91,
+      "veriflowP50Ms": 61.88,
+      "veriflowP95Ms": 63.04,
+      "veriflowAvgRetries": 2,
+      "veriflowAvgFallbacks": 2,
+      "veriflowAvgCircuitsTripped": 2
+    },
+    {
+      "scenario": "latency_spike_timeout",
+      "label": "Tail Latency Spike (>SLA)",
+      "description": "128-163ms upstream hangs against 38ms tool SLA / 115ms E2E deadline.",
+      "trials": 50,
+      "naivePassRatePct": 0,
+      "naiveCi95": {
+        "low": 0,
+        "high": 7.1
+      },
+      "veriflowPassRatePct": 100,
+      "veriflowCi95": {
+        "low": 92.9,
+        "high": 100
+      },
+      "naiveQuarantineRatePct": null,
+      "veriflowQuarantineRatePct": null,
+      "veriflowQuarantineCi95": null,
+      "naiveLeakedClaims": 0,
+      "veriflowLeakedClaims": 0,
+      "veriflowQuarantinedClaims": 0,
+      "injectedBadClaims": 0,
+      "naiveAvgMs": 157.41,
+      "naiveP50Ms": 154.98,
+      "naiveP95Ms": 171.61,
+      "veriflowAvgMs": 61.68,
+      "veriflowP50Ms": 61.69,
+      "veriflowP95Ms": 63.11,
+      "veriflowAvgRetries": 0,
+      "veriflowAvgFallbacks": 1.86,
+      "veriflowAvgCircuitsTripped": 1.86
+    },
+    {
+      "scenario": "adversarial_citation_poisoning",
+      "label": "Adversarial Citation Poisoning",
+      "description": "Fabricated citations + prompt-injection override payloads from compromised workers.",
+      "trials": 50,
+      "naivePassRatePct": 0,
+      "naiveCi95": {
+        "low": 0,
+        "high": 7.1
+      },
+      "veriflowPassRatePct": 100,
+      "veriflowCi95": {
+        "low": 92.9,
+        "high": 100
+      },
+      "naiveQuarantineRatePct": 0,
+      "veriflowQuarantineRatePct": 100,
+      "veriflowQuarantineCi95": {
+        "low": 95.5,
+        "high": 100
+      },
+      "naiveLeakedClaims": 81,
+      "veriflowLeakedClaims": 0,
+      "veriflowQuarantinedClaims": 81,
+      "injectedBadClaims": 81,
+      "naiveAvgMs": 15.39,
+      "naiveP50Ms": 15.35,
+      "naiveP95Ms": 16.07,
+      "veriflowAvgMs": 31,
+      "veriflowP50Ms": 30.92,
+      "veriflowP95Ms": 31.87,
+      "veriflowAvgRetries": 0,
+      "veriflowAvgFallbacks": 1.62,
+      "veriflowAvgCircuitsTripped": 1.62
     }
   ]
 }
