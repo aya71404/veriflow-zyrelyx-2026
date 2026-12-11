@@ -382,13 +382,15 @@ export const PolicyCodegenPanel: React.FC<Props> = ({ policy, onChangePolicy }) 
         <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-dim)", display: "flex", alignItems: "center", gap: 6 }}>
           {codegenTarget === "policy_ts" ? (
             <>
-              <Code2 size={11} color="var(--emerald)" />
-              Zero-dependency TypeScript guard module compiled live from your sliders above.
+              <Code2 size={11} color="var(--emerald)" style={{ flexShrink: 0 }} />
+              <span>Zero-dependency TypeScript guard module compiled live from your sliders above.</span>
             </>
           ) : (
             <>
-              <Shield size={11} color="var(--cyan)" />
-              Drop into <span style={{ color: "var(--ink-muted)" }}>.github/workflows/veriflow-chaos-gate.yml</span> to fail CI builds if guardrails regress.
+              <Shield size={11} color="var(--cyan)" style={{ flexShrink: 0 }} />
+              <span>
+                Drop into <span style={{ color: "var(--ink-muted)" }}>.github/workflows/veriflow-chaos-gate.yml</span> to fail CI builds if guardrails regress.
+              </span>
             </>
           )}
         </div>

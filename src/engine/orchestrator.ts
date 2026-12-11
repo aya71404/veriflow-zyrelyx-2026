@@ -440,7 +440,12 @@ export function buildPostMortemMarkdown(report: RunReport): string {
       const segText =
         n.attempts && n.attempts.length > 0
           ? n.attempts
-              .map((s) => `${s.label || s.kind} (${s.durationMs}ms${s.ok ? "" : " FAIL"})`)
+              .map((s) => {
+                const lbl = s.label || s.kind;
+                const hasMs = /\b\d+ms$/i.test(lbl.trim());
+                if (hasMs) return s.ok ? lbl : `${lbl} (FAIL)`;
+                return `${lbl} (${s.durationMs}ms${s.ok ? "" : " FAIL"})`;
+              })
               .join(" → ")
           : "—";
       return `| \`${n.id}\` | ${n.label} | \`${n.status.toUpperCase()}\` | \`${n.circuitState}\` (${n.failureCount}/${n.failureThreshold}) | \`${n.latencyMs}ms\` | ${segText} |`;

@@ -213,6 +213,8 @@ export const FlightRecorderBar: React.FC<Props> = ({
         <div
           className="mono"
           style={{
+            flex: 1,
+            minWidth: 0,
             fontSize: 11,
             color:
               activeFrame?.severity === "CRITICAL"
@@ -236,7 +238,7 @@ export const FlightRecorderBar: React.FC<Props> = ({
           <span
             className={`badge ${importStatus.ok ? "ok" : "crimson"}`}
             title={importStatus.text}
-            style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis" }}
+            style={{ flexShrink: 0, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis" }}
           >
             {importStatus.text}
           </span>

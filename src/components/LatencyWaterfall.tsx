@@ -253,14 +253,18 @@ export const LatencyWaterfall: React.FC<Props> = ({
 
               {attempts.length > 1 && (
                 <div className="wf-seg-trace mono">
-                  {attempts.map((seg, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && <span style={{ color: "var(--ink-dim)" }}>→</span>}
-                      <span style={{ color: chipColor(seg) }}>
-                        [{seg.label || seg.kind} {seg.durationMs}ms]
-                      </span>
-                    </React.Fragment>
-                  ))}
+                  {attempts.map((seg, idx) => {
+                    const segLabel = seg.label || seg.kind;
+                    const hasMs = /\b\d+ms$/i.test(segLabel.trim());
+                    return (
+                      <React.Fragment key={idx}>
+                        {idx > 0 && <span style={{ color: "var(--ink-dim)" }}>→</span>}
+                        <span style={{ color: chipColor(seg) }}>
+                          [{hasMs ? segLabel : `${segLabel} ${seg.durationMs}ms`}]
+                        </span>
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
               )}
             </div>
