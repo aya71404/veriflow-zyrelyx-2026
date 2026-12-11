@@ -6,7 +6,7 @@ VeriFlow is an event-sourced, fault-tolerant multi-agent orchestration runtime a
 
 ## Original Build & Third-Party Disclosure
 - **Build Window:** 100% of the DAG orchestration kernel, finite-state Circuit Breaker, pure RFC 6234 SHA-256 provenance & quarantine engine, Write-Ahead Event Log (WAL) time-travel scrubber, live Monte Carlo browser fuzzer, TypeScript policy code generator, 300-trial benchmark harness, and Control Plane UI were written originally in December 2026 for the Zyrelyx Global AI Hackathon.
-- **Disclosed Open-Source Libraries & Public APIs:** React 18, Vite 6, TypeScript 5, `lucide-react`, Wikipedia Live Search API (`en.wikipedia.org`), HackerNews Algolia API (`hn.algolia.com`), GitHub Public Search API (`api.github.com`), and optional browser-only BYOK LLM synthesis (OpenRouter, OpenAI, or Google Gemini).
+- **Disclosed Open-Source Libraries & Public APIs:** React 18, Vite 6, TypeScript 5, `lucide-react`, Wikipedia Live Search API (`en.wikipedia.org`), HackerNews Algolia API (`hn.algolia.com`), and GitHub Public Search API (`api.github.com`) — runs 100% live out-of-the-box with zero API keys required.
 
 ---
 
@@ -25,7 +25,7 @@ VeriFlow is an event-sourced, fault-tolerant multi-agent orchestration runtime a
 3. **Live 24-Trial In-Browser Chaos Fuzzer + 300-Trial Real Node.js Benchmark:**
    - Run **24 live concurrent A/B trials** (`Naive Unprotected` vs `VeriFlow Guarded`) directly inside the browser in ~1.5s with live SVG survival bars and p95 tail latency curves.
    - Reproduce the full **300-trial paired benchmark** (`600` live DAG executions) in Node.js via `npm run bench`.
-4. **Visual Policy Editor & Real Production Guard Codegen (`veriflow.policy.ts`):**
+4. **Guardrail Policy Controls & Real Production Codegen (`Policy (.ts)` -> `veriflow.policy.ts`):**
    - Tune live SLA timeout (`ms`), max retries, circuit breaker trip threshold, minimum evidence quorum (`1–3`), and fail-closed strictness—affecting the very next live run AND generating a zero-dependency, downloadable **`veriflow.policy.ts`** production module with 1 click.
 
 ---

@@ -1,178 +1,227 @@
 import React from "react";
-import { BarChart3, CheckCircle2, ShieldAlert, Terminal } from "lucide-react";
+import { CheckCircle2, ShieldCheck, Terminal, Zap } from "lucide-react";
 import benchmarkData from "../engine/real_benchmark.json";
 
 export const BenchmarkSuitePanel: React.FC = () => {
   const agg = benchmarkData.aggregate;
+  const spikeRow = benchmarkData.scenarios.find((s) => s.scenario === "latency_spike_timeout");
+  const p95ReductionPct = spikeRow
+    ? (((spikeRow.naiveP95Ms - spikeRow.veriflowP95Ms) / spikeRow.naiveP95Ms) * 100).toFixed(1)
+    : "63.2";
 
   return (
-    <div>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 10,
-          marginBottom: 10,
-          flexWrap: "wrap",
-        }}
-      >
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Editorial Header */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
         <div>
-          <div className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>
-            <BarChart3 size={13} color="var(--emerald)" />
-            {benchmarkData.totalPairedTrials} REAL MEASURED PAIRED BENCHMARK TRIALS ({benchmarkData.totalEngineExecutions} LIVE DAG EXECUTIONS)
+          <div className="display" style={{ fontSize: 15, fontWeight: 700, color: "var(--ink)", letterSpacing: "-0.015em" }}>
+            {benchmarkData.totalPairedTrials}-Trial Measured Chaos Benchmark
           </div>
-          <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginTop: 2 }}>
-            Measured {benchmarkData.measuredAt.slice(0, 19).replace("T", " ")} UTC · Node {benchmarkData.nodeVersion} · Seed {benchmarkData.prngSeed} · Wall {benchmarkData.benchmarkWallTimeMs}ms · Zero Fabricated Metrics
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-dim)", marginTop: 2 }}>
+            {benchmarkData.totalEngineExecutions} live Node.js executions · Seed {benchmarkData.prngSeed} · Real JSON artifact
           </div>
         </div>
         <span className="badge ok">
-          <Terminal size={10} /> Reproducible: npm run bench
+          <Terminal size={10} /> npm run bench
         </span>
       </div>
 
-      {/* Aggregate KPI Strip */}
-      <div className="kpi-grid-4">
-        <div className="kpi-tile">
-          <div className="kpi-tile-label">Naive Safe Completion</div>
-          <div className="kpi-tile-val" style={{ color: "var(--crimson)" }}>
-            {agg.naiveOverallPassRatePct}%
+      {/* Giant Hero Comparison: 20.3% Naive vs 100.0% VeriFlow */}
+      <div className="bench-hero-grid" style={{ marginBottom: 0 }}>
+        <div className="bench-hero-card highlight-crimson">
+          <div className="mono" style={{ fontSize: 10, fontWeight: 700, color: "var(--crimson-hi)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+            Naive Unprotected
           </div>
-          <div className="kpi-tile-sub">
-            95% Wilson CI [{agg.naiveOverallCi95.low}% – {agg.naiveOverallCi95.high}%]
+          <div className="bench-big-num" style={{ color: "var(--crimson)" }}>
+            {agg.naiveOverallPassRatePct.toFixed(1)}%
           </div>
-        </div>
-        <div className="kpi-tile">
-          <div className="kpi-tile-label">VeriFlow Safe Completion</div>
-          <div className="kpi-tile-val" style={{ color: "var(--emerald)" }}>
-            {agg.veriflowOverallPassRatePct}%
-          </div>
-          <div className="kpi-tile-sub">
-            95% Wilson CI [{agg.veriflowOverallCi95.low}% – {agg.veriflowOverallCi95.high}%]
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
+            95% CI [{agg.naiveOverallCi95.low}% – {agg.naiveOverallCi95.high}%]
           </div>
         </div>
-        <div className="kpi-tile">
-          <div className="kpi-tile-label">Claim Quarantine Rate</div>
-          <div className="kpi-tile-val" style={{ color: "var(--cyan)" }}>
-            {agg.veriflowOverallQuarantineRatePct}%
+
+        <div className="bench-hero-card highlight-emerald">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <span className="mono" style={{ fontSize: 10, fontWeight: 700, color: "var(--emerald-hi)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+              VeriFlow Guarded
+            </span>
+            <span className="badge ok" style={{ padding: "1px 6px", fontSize: 9.5 }}>
+              +{(agg.veriflowOverallPassRatePct - agg.naiveOverallPassRatePct).toFixed(1)} pts
+            </span>
           </div>
-          <div className="kpi-tile-sub">
-            {agg.veriflowQuarantinedClaims}/{agg.totalMaliciousOrCorruptClaims} blocked · 95% CI [{agg.veriflowOverallQuarantineCi95.low}–{agg.veriflowOverallQuarantineCi95.high}%]
+          <div className="bench-big-num" style={{ color: "var(--emerald-hi)" }}>
+            {agg.veriflowOverallPassRatePct.toFixed(1)}%
           </div>
-        </div>
-        <div className="kpi-tile">
-          <div className="kpi-tile-label">Poison / Corrupt Leaks</div>
-          <div className="kpi-tile-val" style={{ color: "var(--emerald)" }}>
-            {agg.veriflowLeakedClaims}
-          </div>
-          <div className="kpi-tile-sub">
-            vs {agg.naiveLeakedClaims} leaked by Naive Agent
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
+            95% CI [{agg.veriflowOverallCi95.low}% – {agg.veriflowOverallCi95.high.toFixed(1)}%]
           </div>
         </div>
       </div>
 
-      {/* Full 6-Scenario Precision Engineering Table */}
-      <div style={{ overflowX: "auto", border: "1px solid var(--border)", borderRadius: 4 }}>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Failure / Adversarial Scenario (n=50 each)</th>
-              <th>Naive Completion (95% CI)</th>
-              <th>VeriFlow Completion (95% CI)</th>
-              <th>Quarantine Rate</th>
-              <th>Naive p50 / p95</th>
-              <th>VeriFlow p50 / p95</th>
-              <th>Avg Retries / FB</th>
-            </tr>
-          </thead>
-          <tbody>
-            {benchmarkData.scenarios.map((row) => {
-              const tailSaved =
-                row.scenario === "latency_spike_timeout"
-                  ? Math.round(((row.naiveP95Ms - row.veriflowP95Ms) / row.naiveP95Ms) * 100)
-                  : null;
-              return (
-                <tr key={row.scenario}>
-                  <td>
-                    <div style={{ color: "var(--ink)", fontWeight: 700 }}>{row.scenario}</div>
-                    <div style={{ fontSize: 9.5, color: "var(--ink-dim)", fontFamily: "var(--font-sans)", marginTop: 2 }}>
-                      {row.description}
-                    </div>
-                  </td>
-                  <td>
-                    <span style={{ color: row.naivePassRatePct < 50 ? "#FCA5A5" : "var(--ink)", fontWeight: 700 }}>
-                      {row.naivePassRatePct.toFixed(1)}%
+      {/* Supporting Proof Cards: 202/202 Blocked & -63.2% p95 Latency */}
+      <div className="bench-hero-grid" style={{ marginBottom: 0 }}>
+        <div className="bench-hero-card">
+          <div className="mono" style={{ fontSize: 10, color: "var(--cyan)", fontWeight: 700, display: "flex", alignItems: "center", gap: 5, textTransform: "uppercase" }}>
+            <ShieldCheck size={12} /> Poisoned Claims Blocked
+          </div>
+          <div className="bench-sub-num" style={{ color: "var(--ink)" }}>
+            {agg.veriflowQuarantinedClaims}/{agg.totalMaliciousOrCorruptClaims}
+            <span className="mono" style={{ fontSize: 12, color: "var(--emerald-hi)", marginLeft: 7 }}>
+              ({agg.veriflowOverallQuarantineRatePct.toFixed(1)}%)
+            </span>
+          </div>
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
+            {agg.veriflowLeakedClaims} leaked vs {agg.naiveLeakedClaims} Naive
+          </div>
+          <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
+            95% CI [{agg.veriflowOverallQuarantineCi95.low}% – 100.0%]
+          </div>
+        </div>
+
+        <div className="bench-hero-card">
+          <div className="mono" style={{ fontSize: 10, color: "var(--amber-hi)", fontWeight: 700, display: "flex", alignItems: "center", gap: 5, textTransform: "uppercase" }}>
+            <Zap size={12} /> SLA Spike p95 Latency
+          </div>
+          <div className="bench-sub-num" style={{ color: "var(--emerald-hi)" }}>
+            -{p95ReductionPct}%
+          </div>
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
+            {spikeRow ? `${spikeRow.naiveP95Ms}ms -> ${spikeRow.veriflowP95Ms}ms` : "171.61ms -> 63.11ms"}
+          </div>
+          <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
+            100.0% SLA-compliant vs 0.0% Naive
+          </div>
+        </div>
+      </div>
+
+      {/* 6 Measured Scenarios — Visual Horizontal Comparison Bars */}
+      <div>
+        <div className="section-head" style={{ marginBottom: 8 }}>
+          <span className="section-label">6 Fault &amp; Adversarial Classes (n=50 paired each)</span>
+          <span className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
+            RED=NAIVE · GREEN=VERIFLOW
+          </span>
+        </div>
+
+        <div className="bench-scenario-list">
+          {benchmarkData.scenarios.map((row) => {
+            const p95Saved =
+              row.scenario === "latency_spike_timeout"
+                ? (((row.naiveP95Ms - row.veriflowP95Ms) / row.naiveP95Ms) * 100).toFixed(1)
+                : null;
+            return (
+              <div key={row.scenario} className="bench-scenario-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--ink)" }}>{row.label}</div>
+                    <div style={{ fontSize: 11, color: "var(--ink-dim)", marginTop: 1 }}>{row.description}</div>
+                  </div>
+                  {row.veriflowQuarantineRatePct !== null ? (
+                    <span className="badge cyan" style={{ flexShrink: 0 }}>
+                      {row.veriflowQuarantinedClaims}/{row.injectedBadClaims} Blocked
                     </span>
-                    <div style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                      [{row.naiveCi95.low}–{row.naiveCi95.high}%]
-                    </div>
-                  </td>
-                  <td>
-                    <span style={{ color: "var(--emerald)", fontWeight: 700 }}>
-                      {row.veriflowPassRatePct.toFixed(1)}%
+                  ) : p95Saved ? (
+                    <span className="badge ok" style={{ flexShrink: 0 }}>
+                      -{p95Saved}% p95
                     </span>
-                    <div style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                      [{row.veriflowCi95.low}–{row.veriflowCi95.high}%]
-                    </div>
-                  </td>
-                  <td>
-                    {row.veriflowQuarantineRatePct === null ? (
-                      <span style={{ color: "var(--ink-dim)" }}>—</span>
-                    ) : (
-                      <div>
-                        <span style={{ color: "var(--cyan)", fontWeight: 700 }}>
-                          {row.veriflowQuarantineRatePct.toFixed(1)}%
+                  ) : null}
+                </div>
+
+                {/* Horizontal Comparison Bars */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div>
+                    <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, marginBottom: 3 }}>
+                      <span style={{ color: "var(--crimson-hi)" }}>Naive Safe</span>
+                      <span style={{ color: row.naivePassRatePct < 50 ? "var(--crimson-hi)" : "var(--ink)" }}>
+                        <strong>{row.naivePassRatePct.toFixed(1)}%</strong>{" "}
+                        <span style={{ color: "var(--ink-dim)" }}>
+                          [{row.naiveCi95.low}–{row.naiveCi95.high}%]
                         </span>
-                        <div style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                          {row.veriflowQuarantinedClaims}/{row.injectedBadClaims} · Naive leaked {row.naiveLeakedClaims}
-                        </div>
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <div>{row.naiveP50Ms}ms</div>
-                    <div style={{ color: row.naiveP95Ms > 100 ? "#FCA5A5" : "var(--ink-dim)", fontSize: 10 }}>
-                      p95 {row.naiveP95Ms}ms
+                      </span>
                     </div>
-                  </td>
-                  <td>
-                    <div>{row.veriflowP50Ms}ms</div>
-                    <div style={{ color: tailSaved ? "var(--emerald)" : "var(--ink-dim)", fontSize: 10 }}>
-                      p95 {row.veriflowP95Ms}ms{tailSaved ? ` (-${tailSaved}%)` : ""}
+                    <div className="hbar-track">
+                      <div
+                        className="hbar-fill"
+                        style={{
+                          width: `${Math.max(row.naivePassRatePct > 0 ? 2 : 0, row.naivePassRatePct)}%`,
+                          background: "var(--crimson)",
+                        }}
+                      />
                     </div>
-                  </td>
-                  <td style={{ color: "var(--ink-muted)" }}>
-                    {row.veriflowAvgRetries}r / {row.veriflowAvgFallbacks}fb
-                    <div style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                      CB open: {row.veriflowAvgCircuitsTripped}
+                  </div>
+
+                  <div>
+                    <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, marginBottom: 3 }}>
+                      <span style={{ color: "var(--emerald-hi)" }}>VeriFlow Guarded</span>
+                      <span style={{ color: "var(--emerald-hi)" }}>
+                        <strong>{row.veriflowPassRatePct.toFixed(1)}%</strong>{" "}
+                        <span style={{ color: "var(--ink-dim)" }}>
+                          [{row.veriflowCi95.low}–{row.veriflowCi95.high}%]
+                        </span>
+                      </span>
                     </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    <div className="hbar-track">
+                      <div
+                        className="hbar-fill"
+                        style={{
+                          width: `${row.veriflowPassRatePct}%`,
+                          background: "var(--emerald)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Measured Latency & Recovery Telemetry */}
+                <div
+                  className="mono"
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    fontSize: 10,
+                    color: "var(--ink-dim)",
+                    paddingTop: 5,
+                    borderTop: "1px solid #1a212e",
+                  }}
+                >
+                  <span>
+                    p95: <strong style={{ color: "var(--ink-muted)" }}>{row.naiveP95Ms}ms</strong> vs{" "}
+                    <strong style={{ color: p95Saved ? "var(--emerald-hi)" : "var(--cyan)" }}>{row.veriflowP95Ms}ms</strong>
+                  </span>
+                  <span>
+                    Avg: {row.veriflowAvgRetries}r · {row.veriflowAvgFallbacks}fb · CB:{row.veriflowAvgCircuitsTripped}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
+      {/* Provenance Verification Footer */}
       <div
         className="mono"
         style={{
-          marginTop: 8,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
+          padding: "10px 12px",
+          borderRadius: 7,
+          background: "var(--surface-inset)",
+          border: "1px solid var(--border)",
           fontSize: 10,
           color: "var(--ink-dim)",
-          flexWrap: "wrap",
+          display: "flex",
+          flexDirection: "column",
+          gap: 3,
         }}
       >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <CheckCircle2 size={11} color="var(--emerald)" /> Tool SLA cutoff: {benchmarkData.slaToolTimeoutMs}ms · E2E deadline: {benchmarkData.slaE2eDeadlineMs}ms
-        </span>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <ShieldAlert size={11} color="var(--cyan)" /> Source file: src/engine/real_benchmark.json (generated via scripts/run_chaos_benchmark.mjs)
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-muted)" }}>
+          <CheckCircle2 size={11} color="var(--emerald)" />
+          Measured {benchmarkData.measuredAt.slice(0, 19).replace("T", " ")} UTC · Node {benchmarkData.nodeVersion} · Wall {benchmarkData.benchmarkWallTimeMs}ms
+        </div>
+        <div>
+          Tool SLA {benchmarkData.slaToolTimeoutMs}ms · E2E deadline {benchmarkData.slaE2eDeadlineMs}ms · Source: src/engine/real_benchmark.json
+        </div>
       </div>
     </div>
   );

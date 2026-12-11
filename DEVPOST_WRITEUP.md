@@ -18,10 +18,10 @@ We built **VeriFlow** to bring **aviation black-box flight-recorder discipline**
 3. **Live In-Browser 24-Trial Chaos Fuzzer & 300-Trial Real Measured Node.js Benchmark:**
    - Click **"Run 24-Trial Live Browser Chaos Shootout"** to run 24 real paired A/B trials (`48` concurrent executions) live in ~1.5s with real-time SVG survival bars and p95 tail latency distributions.
    - Re-run all **300 real paired benchmark trials** (`600` live DAG executions across 6 failure classes) anytime via `npm run bench`.
-4. **Visual Policy Editor -> Production TypeScript Codegen (`veriflow.policy.ts`):**
+4. **Live Guardrail Policy Controls -> Production TypeScript Codegen (`veriflow.policy.ts`):**
    - Tune SLA timeouts, retries, circuit thresholds, minimum evidence quorum, and fail-closed strictness live—applying immediately to runs AND generating a zero-dependency downloadable `veriflow.policy.ts` guard module.
-5. **Zero-Key Live Execution + Optional BYOK LLM Synthesis:**
-   - Runs 100% live out of the box against Wikipedia, HackerNews Algolia, and GitHub Search APIs with zero API key, or accepts an optional browser-only OpenRouter / OpenAI / Google Gemini key guarded by post-flight `SkepticVerifier` leak scanning.
+5. **Zero-Key Live Execution Out of the Box:**
+   - Runs 100% live out of the box against public Wikipedia, HackerNews Algolia, and GitHub Search CORS APIs with zero API keys required and deterministic SHA-256 citation-grounded synthesis.
 
 ## Measured 300-Trial Chaos Benchmark Results (`npm run bench`)
 Every figure below was directly measured by `scripts/run_chaos_benchmark.mjs` (`src/engine/real_benchmark.json`, timestamp `2026-12-11T15:02:04.951Z`, Node `v26.13.0`, seed `20261211`, wall time `25,517ms`, zero fabricated metrics):

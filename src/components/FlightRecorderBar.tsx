@@ -13,7 +13,7 @@ import { WalFrame } from "../engine/orchestrator";
 
 interface Props {
   wal: WalFrame[];
-  activeIdx: number | null; // null = live head
+  activeIdx: number | null;
   isPlaying: boolean;
   traceSignature?: string;
   importStatus?: { ok: boolean; text: string } | null;
@@ -56,28 +56,28 @@ export const FlightRecorderBar: React.FC<Props> = ({
 
   return (
     <div className="recorder-deck">
-      <div className="recorder-top">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <div className="recorder-row">
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <span className={`badge ${isReplaying ? "cyan" : count > 0 ? "ok" : ""}`}>
-            {isReplaying ? "TIME-TRAVEL REPLAY" : count > 0 ? "WAL RECORDED" : "FLIGHT RECORDER IDLE"}
+            {isReplaying ? "TIME-TRAVEL" : count > 0 ? "WAL RECORDED" : "FLIGHT RECORDER"}
           </span>
 
           <div className="recorder-controls">
             <button
               className="btn btn-icon"
-              title="Jump to Frame 0"
+              title="Jump to Frame 1"
               disabled={count === 0}
               onClick={() => onSeek(0)}
             >
-              <SkipBack size={12} />
+              <SkipBack size={13} />
             </button>
             <button
               className="btn btn-icon"
-              title="Step Back 1 Frame"
+              title="Step Back"
               disabled={count === 0 || effectiveIdx <= 0}
               onClick={() => onSeek(Math.max(0, effectiveIdx - 1))}
             >
-              <ChevronLeft size={12} />
+              <ChevronLeft size={14} />
             </button>
             <button
               className={`btn btn-icon ${isPlaying ? "btn-cyan" : ""}`}
@@ -85,15 +85,15 @@ export const FlightRecorderBar: React.FC<Props> = ({
               disabled={count < 2}
               onClick={onTogglePlay}
             >
-              {isPlaying ? <Pause size={12} /> : <Play size={12} />}
+              {isPlaying ? <Pause size={13} /> : <Play size={13} />}
             </button>
             <button
               className="btn btn-icon"
-              title="Step Forward 1 Frame"
+              title="Step Forward"
               disabled={count === 0 || effectiveIdx >= maxIdx}
               onClick={() => onSeek(Math.min(maxIdx, effectiveIdx + 1))}
             >
-              <ChevronRight size={12} />
+              <ChevronRight size={14} />
             </button>
             <button
               className="btn btn-icon"
@@ -101,44 +101,48 @@ export const FlightRecorderBar: React.FC<Props> = ({
               disabled={count === 0 || activeIdx === null}
               onClick={() => onSeek(null)}
             >
-              <SkipForward size={12} />
+              <SkipForward size={13} />
             </button>
           </div>
 
-          <span className="mono" style={{ fontSize: 11, color: "var(--ink)" }}>
-            FRAME{" "}
+          <span className="mono" style={{ fontSize: 11.5, color: "var(--ink)" }}>
+            Frame{" "}
             <strong>
               {count > 0 ? String(effectiveIdx + 1).padStart(2, "0") : "00"}/
               {String(count).padStart(2, "0")}
             </strong>
           </span>
+
           {activeFrame && (
-            <span className="mono" style={{ fontSize: 10.5, color: "var(--cyan)" }}>
-              T+{activeFrame.elapsedMs}ms · {activeFrame.eventType}
+            <span className="mono" style={{ fontSize: 11, color: "var(--cyan)" }}>
+              +{activeFrame.elapsedMs}ms · {activeFrame.eventType}
             </span>
           )}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {traceSignature && (
-            <span className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }} title={`Trace SHA-256: ${traceSignature}`}>
-              SHA256:{traceSignature.slice(0, 10)}
+            <span
+              className="hash-chip"
+              title={`Signed Trace SHA-256: ${traceSignature}`}
+            >
+              sha256:{traceSignature.slice(0, 10)}
             </span>
           )}
           <button
             className="btn btn-sm"
             disabled={count === 0}
             onClick={onExportBundle}
-            title="Download signed .veriflow-trace.json incident bundle"
+            title="Export SHA-256 signed .veriflow-trace.json bundle"
           >
-            <Download size={11} /> Export .veriflow-trace.json
+            <Download size={12} /> Export .json
           </button>
           <button
             className="btn btn-sm"
             onClick={() => fileInputRef.current?.click()}
-            title="Import & cryptographically verify an incident trace bundle"
+            title="Import & verify signed .veriflow-trace.json bundle"
           >
-            <Upload size={11} /> Import Trace
+            <Upload size={12} /> Import
           </button>
           <input
             ref={fileInputRef}
@@ -154,7 +158,7 @@ export const FlightRecorderBar: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Color-Coded WAL Timeline Scrubber */}
+      {/* Smooth Color-Coded WAL Timeline Scrubber */}
       <div className="scrubber-wrap">
         <div className="scrubber-ticks">
           {wal.map((frame, i) => {
@@ -166,7 +170,7 @@ export const FlightRecorderBar: React.FC<Props> = ({
                 style={{
                   left: `${leftPct}%`,
                   background: tickColor(frame.severity),
-                  opacity: i === effectiveIdx ? 1 : 0.62,
+                  opacity: i === effectiveIdx ? 1 : 0.65,
                   height: i === effectiveIdx ? 9 : 6,
                 }}
               />
@@ -180,6 +184,7 @@ export const FlightRecorderBar: React.FC<Props> = ({
           max={maxIdx}
           value={effectiveIdx}
           disabled={count <= 1}
+          aria-label="Flight Recorder WAL Frame Scrubber"
           onChange={(e) => {
             const v = Number(e.target.value);
             onSeek(v === maxIdx ? null : v);
@@ -191,12 +196,12 @@ export const FlightRecorderBar: React.FC<Props> = ({
         <div
           className="mono"
           style={{
-            fontSize: 10.5,
+            fontSize: 11,
             color:
               activeFrame?.severity === "CRITICAL"
-                ? "#FCA5A5"
+                ? "var(--crimson-hi)"
                 : activeFrame?.severity === "WARN"
-                  ? "var(--amber)"
+                  ? "var(--amber-hi)"
                   : "var(--ink-muted)",
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -205,7 +210,7 @@ export const FlightRecorderBar: React.FC<Props> = ({
         >
           {activeFrame
             ? `[#${String(activeFrame.seq).padStart(2, "0")} · ${activeFrame.wallTime}] ${activeFrame.message}`
-            : "Execute a DAG run or import a signed .veriflow-trace.json bundle to scrub state transitions frame-by-frame."}
+            : "Run a live DAG or A/B Shootout to record event-sourced WAL frames for deterministic frame-by-frame replay."}
         </div>
         {importStatus && (
           <span className={`badge ${importStatus.ok ? "ok" : "crimson"}`}>{importStatus.text}</span>

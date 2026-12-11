@@ -20,7 +20,7 @@ function barColor(status: DagNodeState["status"]) {
     case "running":
       return "#38BDF8";
     default:
-      return "#323D4F";
+      return "#283344";
   }
 }
 
@@ -39,23 +39,26 @@ export const LatencyWaterfall: React.FC<Props> = ({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      {/* Axis header */}
+      {/* Axis Scale */}
       <div
         className="mono"
         style={{
           display: "grid",
-          gridTemplateColumns: "148px 1fr 76px",
-          gap: 10,
-          fontSize: 9.5,
+          gridTemplateColumns: "184px minmax(0, 1fr) 74px",
+          gap: 12,
+          fontSize: 10,
           color: "var(--ink-dim)",
-          paddingBottom: 4,
+          padding: "0 8px 6px",
           borderBottom: "1px solid var(--border)",
+          letterSpacing: "0.05em",
         }}
       >
         <span>SPAN / AGENT</span>
         <div style={{ display: "flex", justifyContent: "space-between" }}>
           <span>0ms</span>
+          <span>{Math.round(maxSpan * 0.25)}ms</span>
           <span>{Math.round(maxSpan * 0.5)}ms</span>
+          <span>{Math.round(maxSpan * 0.75)}ms</span>
           <span>{maxSpan}ms</span>
         </div>
         <span style={{ textAlign: "right" }}>DURATION</span>
@@ -77,67 +80,75 @@ export const LatencyWaterfall: React.FC<Props> = ({
             onClick={() => onSelectNode(n.id)}
             style={{
               display: "grid",
-              gridTemplateColumns: "148px 1fr 76px",
+              gridTemplateColumns: "184px minmax(0, 1fr) 74px",
               alignItems: "center",
-              gap: 10,
-              padding: "3px 4px",
-              borderRadius: 3,
+              gap: 12,
+              padding: "6px 8px",
+              borderRadius: 6,
               cursor: "pointer",
-              background: isSel ? "rgba(56,189,248,0.08)" : "transparent",
+              border: isSel ? "1px solid rgba(56,189,248,0.38)" : "1px solid transparent",
+              background: isSel ? "rgba(56,189,248,0.08)" : "rgba(12,15,21,0.5)",
+              transition: "background 0.12s ease, border-color 0.12s ease",
             }}
           >
             <div style={{ minWidth: 0 }}>
               <div
-                className="mono"
                 style={{
-                  fontSize: 10.5,
-                  color: isSel ? "var(--ink)" : "var(--ink-muted)",
+                  fontSize: 12,
+                  color: isSel ? "var(--ink)" : "#CBD5E1",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
-                  fontWeight: isSel ? 700 : 500,
+                  fontWeight: isSel ? 700 : 600,
                 }}
               >
                 {n.label}
               </div>
-              <div className="mono" style={{ fontSize: 9, color: "var(--ink-dim)" }}>
-                {n.circuitState}
+              <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginTop: 1 }}>
+                CB:{n.circuitState}
                 {retries > 0 ? ` · ${retries}r` : ""}
-                {n.quarantinedCount > 0 ? " · QUARANTINED" : ""}
+                {n.quarantinedCount > 0 ? (
+                  <span style={{ color: "var(--crimson-hi)" }}> · QUARANTINED</span>
+                ) : n.status === "degraded" ? (
+                  <span style={{ color: "var(--amber-hi)" }}> · FALLBACK</span>
+                ) : null}
               </div>
             </div>
 
             <div
               style={{
                 position: "relative",
-                height: 15,
-                background: "#07090C",
-                border: "1px solid #1C2330",
-                borderRadius: 2,
+                height: 18,
+                background: "#080B10",
+                border: "1px solid #1E2736",
+                borderRadius: 4,
                 overflow: "hidden",
               }}
             >
-              {/* Midpoint hairline */}
-              <div
-                style={{
-                  position: "absolute",
-                  left: "50%",
-                  top: 0,
-                  bottom: 0,
-                  width: 1,
-                  background: "rgba(139,148,158,0.12)",
-                }}
-              />
+              {[25, 50, 75].map((tick) => (
+                <div
+                  key={tick}
+                  style={{
+                    position: "absolute",
+                    left: `${tick}%`,
+                    top: 0,
+                    bottom: 0,
+                    width: 1,
+                    background: "rgba(148,163,184,0.09)",
+                  }}
+                />
+              ))}
               {widthPct > 0 && (
                 <div
                   style={{
                     position: "absolute",
                     left: `${leftPct}%`,
                     width: `${widthPct}%`,
-                    top: 2,
-                    bottom: 2,
+                    top: 2.5,
+                    bottom: 2.5,
                     background: color,
-                    borderRadius: 2,
+                    borderRadius: 3,
+                    boxShadow: `0 0 10px ${color}44`,
                     transition: "width 0.25s ease, left 0.25s ease",
                   }}
                 />
@@ -147,10 +158,17 @@ export const LatencyWaterfall: React.FC<Props> = ({
             <span
               className="mono"
               style={{
-                fontSize: 10.5,
+                fontSize: 12,
                 textAlign: "right",
-                color: n.status === "failed" || n.status === "quarantined" ? "#FCA5A5" : "var(--ink)",
-                fontWeight: 600,
+                color:
+                  n.status === "failed" || n.status === "quarantined"
+                    ? "var(--crimson-hi)"
+                    : n.status === "degraded"
+                      ? "var(--amber-hi)"
+                      : n.status === "succeeded"
+                        ? "var(--emerald-hi)"
+                        : "var(--ink-dim)",
+                fontWeight: 700,
               }}
             >
               {n.latencyMs > 0 ? `${n.latencyMs}ms` : "—"}

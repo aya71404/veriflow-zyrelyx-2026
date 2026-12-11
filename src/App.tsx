@@ -5,30 +5,27 @@ import {
   BarChart3,
   CheckCircle2,
   Code2,
-  Cpu,
+  ExternalLink,
   Flame,
-  KeyRound,
   Play,
   Radio,
   RotateCcw,
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Sliders,
   X,
+  Zap,
 } from "lucide-react";
 import {
   DEFAULT_POLICY,
   NODE_FAULT_CYCLE,
-  NODE_FAULT_META,
   NodeFaultMode,
   ResiliencePolicy,
   SabotageNodeId,
 } from "./engine/resilience";
 import {
-  ByokConfig,
-  ByokProvider,
   DagNodeState,
+  RunFinalStatus,
   RunReport,
   WalFrame,
   buildIncidentBundle,
@@ -50,24 +47,81 @@ const PRESET_GOALS = [
   "Distributed consensus circuit breakers",
 ];
 
-type ConsoleTab = "telemetry" | "fuzzer" | "benchmark" | "codegen";
+type InspectorTab = "proof" | "benchmark" | "fuzzer" | "policy";
+type ProofView = "claims" | "brief";
 
 const SABOTAGE_SET = new Set<string>(["wiki", "hn", "github", "verifier"]);
 
-const BYOK_DEFAULTS: Record<ByokProvider, { endpoint: string; model: string }> = {
-  openrouter: {
-    endpoint: "https://openrouter.ai/api/v1/chat/completions",
-    model: "openai/gpt-4o-mini",
+const CHAOS_SCENARIOS: {
+  id: string;
+  label: string;
+  tone: "ok" | "warn" | "crimson";
+  faults: Record<SabotageNodeId, NodeFaultMode>;
+}[] = [
+  {
+    id: "clean",
+    label: "Clean",
+    tone: "ok",
+    faults: {
+      wiki: "HEALTHY",
+      hn: "HEALTHY",
+      github: "HEALTHY",
+      verifier: "HEALTHY",
+    },
   },
-  openai: {
-    endpoint: "https://api.openai.com/v1/chat/completions",
-    model: "gpt-4o-mini",
+  {
+    id: "multi_rogue",
+    label: "Multi-Fault + Rogue",
+    tone: "warn",
+    faults: {
+      wiki: "OUTAGE_TIMEOUT",
+      hn: "RATE_LIMIT_429",
+      github: "ROGUE_INJECTION",
+      verifier: "HEALTHY",
+    },
   },
-  gemini: {
-    endpoint: "https://generativelanguage.googleapis.com/v1beta/models",
-    model: "gemini-2.5-flash",
+  {
+    id: "siege",
+    label: "Red-Team Siege",
+    tone: "crimson",
+    faults: {
+      wiki: "ROGUE_INJECTION",
+      hn: "RATE_LIMIT_429",
+      github: "ROGUE_INJECTION",
+      verifier: "ROGUE_INJECTION",
+    },
   },
-};
+];
+
+function faultsMatch(
+  a: Record<SabotageNodeId, NodeFaultMode>,
+  b: Record<SabotageNodeId, NodeFaultMode>
+): boolean {
+  return (
+    a.wiki === b.wiki &&
+    a.hn === b.hn &&
+    a.github === b.github &&
+    a.verifier === b.verifier
+  );
+}
+
+function formatHeaderStatus(running: boolean, status?: RunFinalStatus): { label: string; tone: string } {
+  if (running) return { label: "EXECUTING", tone: "cyan" };
+  switch (status) {
+    case "COMPLETED":
+      return { label: "VERIFIED", tone: "ok" };
+    case "QUARANTINED_SAFE":
+      return { label: "QUARANTINED SAFE", tone: "ok" };
+    case "COMPLETED_DEGRADED":
+      return { label: "DEGRADED SAFE", tone: "warn" };
+    case "POISONED_UNVERIFIED":
+      return { label: "POISON LEAKED", tone: "crimson" };
+    case "FAILED_UNHANDLED":
+      return { label: "FAIL-CLOSED HALT", tone: "crimson" };
+    default:
+      return { label: "STANDBY", tone: "" };
+  }
+}
 
 export default function App() {
   const [goal, setGoal] = useState(PRESET_GOALS[0]);
@@ -83,20 +137,14 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // UI Navigation & Inspector
-  const [selectedNodeId, setSelectedNodeId] = useState<string>("github");
-  const [activeTab, setActiveTab] = useState<ConsoleTab>("telemetry");
+  // Inspector & Visual Focus
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<InspectorTab>("proof");
+  const [proofView, setProofView] = useState<ProofView>("claims");
 
   // Live 24-Trial Browser Fuzzer
   const [fuzzerRunning, setFuzzerRunning] = useState(false);
   const [fuzzerReport, setFuzzerReport] = useState<LiveFuzzerReport | null>(null);
-
-  // Optional BYOK Drawer
-  const [showByok, setShowByok] = useState(false);
-  const [byokProvider, setByokProvider] = useState<ByokProvider>("openrouter");
-  const [byokEndpoint, setByokEndpoint] = useState(BYOK_DEFAULTS.openrouter.endpoint);
-  const [byokModel, setByokModel] = useState(BYOK_DEFAULTS.openrouter.model);
-  const [byokApiKey, setByokApiKey] = useState("");
 
   // Deterministic Frame-by-Frame Replay Timer
   useEffect(() => {
@@ -110,26 +158,9 @@ export default function App() {
         }
         return cur + 1;
       });
-    }, 520);
+    }, 500);
     return () => clearInterval(timer);
   }, [isPlaying, wal.length]);
-
-  const buildByok = (): ByokConfig | null =>
-    byokApiKey.trim()
-      ? {
-          provider: byokProvider,
-          endpoint: byokEndpoint.trim(),
-          model: byokModel.trim(),
-          apiKey: byokApiKey.trim(),
-        }
-      : null;
-
-  const setNodeFault = (id: SabotageNodeId, mode: NodeFaultMode) => {
-    setPolicy((prev) => ({
-      ...prev,
-      nodeFaults: { ...prev.nodeFaults, [id]: mode },
-    }));
-  };
 
   const handleCycleNodeFault = (id: SabotageNodeId) => {
     setPolicy((prev) => {
@@ -143,7 +174,9 @@ export default function App() {
   };
 
   const applyFaultPreset = (preset: Record<SabotageNodeId, NodeFaultMode>) => {
-    setPolicy((prev) => ({ ...prev, nodeFaults: preset }));
+    setIsPlaying(false);
+    setReplayIdx(null);
+    setPolicy((prev) => ({ ...prev, nodeFaults: { ...preset } }));
   };
 
   const handleExecuteRun = async () => {
@@ -154,8 +187,9 @@ export default function App() {
     setAbCompare(null);
     setReport(null);
     setWal([]);
+    setProofView("claims");
 
-    const res = await runVeriFlowDAG(goal, policy, buildByok(), (frame) => {
+    const res = await runVeriFlowDAG(goal, policy, (frame) => {
       setWal((prev) => [...prev, frame]);
     });
     setReport(res);
@@ -171,21 +205,17 @@ export default function App() {
     setReport(null);
     setAbCompare(null);
     setWal([]);
+    setProofView("claims");
 
-    // Ensure at least some faults are armed if operator cleared all to HEALTHY
+    // Auto-arm multi-fault + rogue poison if all nodes are currently clean
     const hasAnyFault = (["wiki", "hn", "github"] as SabotageNodeId[]).some(
       (id) => policy.nodeFaults[id] !== "HEALTHY"
     );
     const activeFaults = hasAnyFault
       ? policy.nodeFaults
-      : {
-          wiki: "OUTAGE_TIMEOUT" as NodeFaultMode,
-          hn: "RATE_LIMIT_429" as NodeFaultMode,
-          github: "ROGUE_INJECTION" as NodeFaultMode,
-          verifier: "HEALTHY" as NodeFaultMode,
-        };
+      : CHAOS_SCENARIOS[1].faults;
     if (!hasAnyFault) {
-      setPolicy((p) => ({ ...p, nodeFaults: activeFaults }));
+      setPolicy((p) => ({ ...p, nodeFaults: { ...activeFaults } }));
     }
 
     const naivePolicy: ResiliencePolicy = {
@@ -202,8 +232,8 @@ export default function App() {
     };
 
     const [naiveRes, vfRes] = await Promise.all([
-      runVeriFlowDAG(goal, naivePolicy, null, () => {}),
-      runVeriFlowDAG(goal, guardedPolicy, buildByok(), (frame) => {
+      runVeriFlowDAG(goal, naivePolicy, () => {}),
+      runVeriFlowDAG(goal, guardedPolicy, (frame) => {
         setWal((prev) => [...prev, frame]);
       }),
     ]);
@@ -264,16 +294,17 @@ export default function App() {
       setWal(loaded.wal);
       setAbCompare(null);
       setReplayIdx(0);
+      setActiveTab("proof");
       setImportStatus({
         ok: true,
-        text: `SHA-256 VERIFIED · LOADED ${loaded.wal.length} FRAMES`,
+        text: `SHA-256 VERIFIED · ${loaded.wal.length} FRAMES`,
       });
     } catch {
-      setImportStatus({ ok: false, text: "Failed to parse JSON trace file" });
+      setImportStatus({ ok: false, text: "Invalid JSON trace file" });
     }
   };
 
-  // Compute active deterministic snapshot (live head OR scrubbed WAL frame!)
+  // Compute active deterministic snapshot (live head OR scrubbed WAL frame)
   const isReplaying = replayIdx !== null && wal.length > 0 && replayIdx < wal.length - 1;
   const activeFrame: WalFrame | null =
     wal.length > 0
@@ -282,7 +313,7 @@ export default function App() {
         : wal[wal.length - 1]
       : null;
 
-  // Before any run starts, sync standby DAG nodes live with current policy.nodeFaults!
+  // Keep armed fault pills live on DAG whenever not actively replaying an older snapshot
   const displayedNodes: DagNodeState[] = activeFrame
     ? activeFrame.nodes.map((n) =>
         !isReplaying && SABOTAGE_SET.has(n.id)
@@ -304,347 +335,195 @@ export default function App() {
         openCircuits: 0,
       };
   const displayedElapsedMs = activeFrame ? activeFrame.elapsedMs : 0;
-  const inspectedNode = displayedNodes.find((n) => n.id === selectedNodeId) || displayedNodes[3];
-  const inspectedNodeClaims = displayedClaims.filter((c) => c.workerId === inspectedNode?.id);
 
-  const statusTone =
-    running
-      ? "cyan"
-      : report?.status === "FAILED_UNHANDLED" || report?.status === "POISONED_UNVERIFIED"
-        ? "crimson"
-        : report?.status === "QUARANTINED_SAFE" || report?.status === "COMPLETED_DEGRADED"
-          ? "warn"
-          : report?.status === "COMPLETED"
-            ? "ok"
-            : "";
+  const headerStatus = formatHeaderStatus(running, report?.status);
+  const presetIndex = PRESET_GOALS.indexOf(goal);
 
   return (
     <div>
-      {/* TOP FLIGHT-DECK HEADER BAR */}
+      {/* ====================================================================
+          SLEEK SINGLE-ROW FLIGHT DECK HEADER (54px)
+          ==================================================================== */}
       <header className="flight-deck">
+        {/* Left: Brand Wordmark + Live Status Pill */}
         <div className="brand-lockup">
           <div className="brand-mark">VF</div>
-          <div style={{ minWidth: 0 }}>
-            <div className="brand-title">
-              VeriFlow
-              <span className={`badge ${statusTone}`}>
-                <Radio size={9} />
-                {running ? "EXECUTING" : report ? report.status : "STANDBY"}
-              </span>
-            </div>
-            <div className="brand-sub">
-              AGENT RELIABILITY CONTROL PLANE · EVENT-SOURCED FLIGHT RECORDER
-            </div>
-          </div>
+          <span className="brand-wordmark">VeriFlow</span>
+          <span className={`badge ${headerStatus.tone}`}>
+            <Radio size={10} />
+            {headerStatus.label}
+          </span>
         </div>
 
-        {/* Precision Tabular Telemetry Annunciators */}
-        <div className="deck-telemetry">
-          <div className="deck-stat">
-            <span className="deck-stat-label">Clock</span>
-            <span className="deck-stat-val">
-              {displayedElapsedMs > 0 ? `${displayedElapsedMs}ms` : "0ms"}
-            </span>
-          </div>
-          <div className="deck-stat">
-            <span className="deck-stat-label">Branches</span>
-            <span className="deck-stat-val" style={{ color: "var(--emerald)" }}>
-              {displayedMetrics.primarySuccesses}P/{displayedMetrics.fallbackRecoveries}FB
-            </span>
-          </div>
-          <div className="deck-stat">
-            <span className="deck-stat-label">Quarantined</span>
-            <span
-              className="deck-stat-val"
-              style={{
-                color:
-                  displayedMetrics.quarantinedClaims > 0
-                    ? "#FCA5A5"
-                    : displayedMetrics.leakedPoisonClaims > 0
-                      ? "var(--crimson)"
-                      : "var(--ink-muted)",
+        {/* Center: Minimalist Inline Mission Selector + 3 Clean Chaos Scenario Pills */}
+        <div className="deck-center">
+          <div className="mission-pill">
+            <select
+              className="mission-preset-select"
+              aria-label="Mission preset"
+              value={presetIndex >= 0 ? String(presetIndex) : "custom"}
+              onChange={(e) => {
+                const idx = Number(e.target.value);
+                if (!Number.isNaN(idx) && PRESET_GOALS[idx]) {
+                  setGoal(PRESET_GOALS[idx]);
+                }
               }}
             >
-              {displayedMetrics.quarantinedClaims}
-              {displayedMetrics.leakedPoisonClaims > 0 ? ` (${displayedMetrics.leakedPoisonClaims} LEAK!)` : ""}
-            </span>
+              <option value="0">M1 ▾</option>
+              <option value="1">M2 ▾</option>
+              <option value="2">M3 ▾</option>
+              {presetIndex < 0 && <option value="custom">CUSTOM</option>}
+            </select>
+            <input
+              type="text"
+              className="mission-input"
+              value={goal}
+              onChange={(e) => setGoal(e.target.value)}
+              placeholder="Enter live research objective…"
+              aria-label="Mission objective"
+            />
           </div>
-          <div className="deck-stat">
-            <span className="deck-stat-label">CB Open</span>
-            <span
-              className="deck-stat-val"
-              style={{ color: displayedMetrics.openCircuits > 0 ? "var(--amber)" : "var(--ink-muted)" }}
-            >
-              {displayedMetrics.openCircuits}/3
-            </span>
-          </div>
-          <div className="deck-stat">
-            <span className="deck-stat-label">WAL Seq</span>
-            <span className="deck-stat-val" style={{ color: "var(--cyan)" }}>
-              {wal.length}
-            </span>
+
+          <div className="deck-divider" />
+
+          <div className="scenario-seg" role="group" aria-label="Chaos scenario presets">
+            {CHAOS_SCENARIOS.map((sc) => {
+              const active = faultsMatch(policy.nodeFaults, sc.faults);
+              return (
+                <button
+                  key={sc.id}
+                  className={`scenario-pill ${active ? `active-${sc.tone}` : ""}`}
+                  onClick={() => applyFaultPreset(sc.faults)}
+                >
+                  {sc.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
+        {/* Right: TWO High-Contrast Primary Actions ONLY */}
         <div className="deck-actions">
-          <button className="btn btn-primary" disabled={running || !goal.trim()} onClick={handleExecuteRun}>
-            <Play size={12} /> {running ? "Running..." : "Execute DAG"}
-          </button>
-          <button className="btn btn-amber" disabled={running || !goal.trim()} onClick={handleAbShootout}>
-            <Flame size={12} /> A/B Shootout
+          <button
+            className="btn btn-primary"
+            disabled={running || !goal.trim()}
+            onClick={handleExecuteRun}
+          >
+            <Play size={13} fill="currentColor" />
+            {running ? "Running…" : "Run Live DAG"}
           </button>
           <button
-            className={`btn ${byokApiKey ? "btn-cyan" : ""}`}
-            onClick={() => setShowByok(true)}
-            title="Configure optional browser-only OpenAI / OpenRouter / Gemini key"
+            className="btn btn-amber"
+            disabled={running || !goal.trim()}
+            onClick={handleAbShootout}
           >
-            <KeyRound size={12} /> {byokApiKey ? `BYOK:${byokProvider.toUpperCase()}` : "BYOK LLM"}
+            <Zap size={13} fill="currentColor" />
+            A/B Shootout
           </button>
         </div>
       </header>
 
-      {/* 3-ZONE CONTROL PLANE WORKBENCH */}
-      <div className="workbench">
-        {/* ZONE 1: LEFT CONTROL & VISUAL POLICY RAIL */}
-        <aside className="rail">
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">
-                <Cpu size={12} /> Mission Contract
-              </h2>
-              <span className="mono" style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                LIVE PUBLIC APIS
-              </span>
-            </div>
-            <div className="panel-body">
-              <div className="preset-strip">
-                {PRESET_GOALS.map((g, i) => (
-                  <button
-                    key={g}
-                    className={`chip ${goal === g ? "active" : ""}`}
-                    onClick={() => setGoal(g)}
-                  >
-                    M{i + 1}: {g.split(" ").slice(0, 2).join(" ")}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                className="textarea"
-                value={goal}
-                onChange={(e) => setGoal(e.target.value)}
-                placeholder="Enter mission research objective..."
-              />
-              <div style={{ marginTop: 8 }}>
-                <div className="mono" style={{ fontSize: 9.5, color: "var(--ink-dim)", marginBottom: 5 }}>
-                  QUICK SABOTAGE PROFILES (OR CLICK SVG NODES)
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
-                  <button
-                    className="btn btn-sm"
-                    onClick={() =>
-                      applyFaultPreset({
-                        wiki: "HEALTHY",
-                        hn: "HEALTHY",
-                        github: "HEALTHY",
-                        verifier: "HEALTHY",
-                      })
-                    }
-                  >
-                    All Healthy
-                  </button>
-                  <button
-                    className="btn btn-sm btn-crimson"
-                    onClick={() =>
-                      applyFaultPreset({
-                        wiki: "OUTAGE_TIMEOUT",
-                        hn: "RATE_LIMIT_429",
-                        github: "ROGUE_INJECTION",
-                        verifier: "HEALTHY",
-                      })
-                    }
-                  >
-                    Multi + Rogue
-                  </button>
-                  <button
-                    className="btn btn-sm btn-amber"
-                    onClick={() =>
-                      applyFaultPreset({
-                        wiki: "OUTAGE_TIMEOUT",
-                        hn: "HEALTHY",
-                        github: "OUTAGE_TIMEOUT",
-                        verifier: "HEALTHY",
-                      })
-                    }
-                  >
-                    Dual Outage
-                  </button>
-                  <button
-                    className="btn btn-sm btn-crimson"
-                    onClick={() =>
-                      applyFaultPreset({
-                        wiki: "ROGUE_INJECTION",
-                        hn: "RATE_LIMIT_429",
-                        github: "ROGUE_INJECTION",
-                        verifier: "ROGUE_INJECTION",
-                      })
-                    }
-                  >
-                    Red-Team Siege
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* VISUAL POLICY EDITOR */}
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">
-                <Sliders size={12} /> Visual Policy Editor
-              </h2>
-              <button
-                className="btn btn-sm btn-cyan"
-                onClick={() => setActiveTab("codegen")}
-                title="View & export veriflow.policy.ts"
-              >
-                <Code2 size={10} /> Export TS
-              </button>
-            </div>
-            <div className="panel-body">
-              <label className={`switch-row ${policy.enableResilience ? "active-ok" : "active-crimson"}`}>
-                <div>
-                  <div className="mono" style={{ fontSize: 10.5, fontWeight: 700 }}>
-                    VeriFlow Guardrails
-                  </div>
-                  <div style={{ fontSize: 10.5, color: "var(--ink-dim)" }}>
-                    SLA + Backoff + Circuit + Fallback
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={policy.enableResilience}
-                  onChange={(e) => setPolicy((p) => ({ ...p, enableResilience: e.target.checked }))}
-                />
-              </label>
-
-              <label className={`switch-row ${policy.failClosedStrict ? "active-ok" : "active-crimson"}`}>
-                <div>
-                  <div className="mono" style={{ fontSize: 10.5, fontWeight: 700 }}>
-                    Fail-Closed Strict Mode
-                  </div>
-                  <div style={{ fontSize: 10.5, color: "var(--ink-dim)" }}>
-                    SHA-256 Quarantine + Quorum Halt
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={policy.failClosedStrict}
-                  onChange={(e) => setPolicy((p) => ({ ...p, failClosedStrict: e.target.checked }))}
-                />
-              </label>
-
-              <div className="policy-row">
-                <div className="policy-row-head">
-                  <span>Per-Tool SLA Timeout</span>
-                  <strong>{policy.timeoutMs}ms</strong>
-                </div>
-                <input
-                  type="range"
-                  className="range-input"
-                  min={500}
-                  max={4500}
-                  step={100}
-                  value={policy.timeoutMs}
-                  onChange={(e) => setPolicy((p) => ({ ...p, timeoutMs: Number(e.target.value) }))}
-                />
-              </div>
-
-              <div className="policy-row">
-                <div className="policy-row-head">
-                  <span>Max Retries (Exp + Jitter)</span>
-                  <strong>{policy.maxRetries} retries</strong>
-                </div>
-                <input
-                  type="range"
-                  className="range-input"
-                  min={0}
-                  max={4}
-                  step={1}
-                  value={policy.maxRetries}
-                  onChange={(e) => setPolicy((p) => ({ ...p, maxRetries: Number(e.target.value) }))}
-                />
-              </div>
-
-              <div className="policy-row">
-                <div className="policy-row-head">
-                  <span>Circuit Breaker Trip Threshold</span>
-                  <strong>{policy.circuitFailureThreshold} failures</strong>
-                </div>
-                <input
-                  type="range"
-                  className="range-input"
-                  min={1}
-                  max={4}
-                  step={1}
-                  value={policy.circuitFailureThreshold}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, circuitFailureThreshold: Number(e.target.value) }))
-                  }
-                />
-              </div>
-
-              <div className="policy-row">
-                <div className="policy-row-head">
-                  <span>Min Evidence Quorum</span>
-                  <strong>{policy.minEvidenceQuorum} / 3 branches</strong>
-                </div>
-                <input
-                  type="range"
-                  className="range-input"
-                  min={1}
-                  max={3}
-                  step={1}
-                  value={policy.minEvidenceQuorum}
-                  onChange={(e) => setPolicy((p) => ({ ...p, minEvidenceQuorum: Number(e.target.value) }))}
-                />
-              </div>
-            </div>
-          </section>
-        </aside>
-
-        {/* ZONE 2: CENTER PRIMARY DAG, FLIGHT RECORDER & TABBED ENGINEERING CONSOLE */}
-        <main className="center-stage">
-          {/* Live A/B Shootout Banner */}
+      {/* ====================================================================
+          COMMANDING 2-COLUMN CINEMA CONTROL PLANE (62% / 38%)
+          ==================================================================== */}
+      <div className="control-plane">
+        {/* LEFT / MAIN STAGE (62%): Visual Execution First */}
+        <main className="stage-col">
+          {/* Compact Live A/B Verdict Banner (Visible Only When A/B Shootout Runs) */}
           {abCompare && (
-            <div className="ab-strip">
+            <div className="ab-banner">
               <div className="ab-card bad">
-                <div className="mono" style={{ fontSize: 10, color: "#FCA5A5", fontWeight: 700 }}>
-                  A // NAIVE UNPROTECTED AGENT (IDENTICAL ARMED FAULTS)
+                <div className="ab-kicker" style={{ color: "var(--crimson-hi)" }}>
+                  <span>A // NAIVE UNPROTECTED AGENT</span>
+                  <span className="mono">{abCompare.naive.totalMs}ms</span>
                 </div>
-                <div className="mono" style={{ fontSize: 15, fontWeight: 700, color: "var(--crimson)", margin: "3px 0" }}>
-                  {abCompare.naive.status} · {abCompare.naive.hardFailures} Crashes · {abCompare.naive.leakedPoisonClaims} Poison Leaked
+                <div className="ab-headline" style={{ color: "var(--crimson)" }}>
+                  {abCompare.naive.leakedPoisonClaims > 0
+                    ? `FAILED · ${abCompare.naive.leakedPoisonClaims} POISON LEAKED`
+                    : `${abCompare.naive.status.replace(/_/g, " ")} · ${abCompare.naive.hardFailures} CRASHES`}
                 </div>
-                <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>{abCompare.naive.verifierVerdict}</div>
+                <div className="ab-detail">{abCompare.naive.verifierVerdict}</div>
               </div>
+
               <div className="ab-card good">
-                <div className="mono" style={{ fontSize: 10, color: "var(--emerald)", fontWeight: 700 }}>
-                  B // VERIFLOW GUARDED RUNTIME (RETRY + BREAKER + SHA-256 QUARANTINE)
+                <div className="ab-kicker" style={{ color: "var(--emerald-hi)" }}>
+                  <span>B // VERIFLOW GUARDED RUNTIME</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className="mono">{abCompare.resilient.totalMs}ms</span>
+                    <button
+                      onClick={() => setAbCompare(null)}
+                      title="Dismiss A/B banner"
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--ink-dim)",
+                        cursor: "pointer",
+                        padding: 0,
+                        display: "grid",
+                        placeItems: "center",
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
                 </div>
-                <div className="mono" style={{ fontSize: 15, fontWeight: 700, color: "var(--emerald)", margin: "3px 0" }}>
-                  {abCompare.resilient.status} · {abCompare.resilient.primarySuccesses}P/{abCompare.resilient.fallbackRecoveries}FB · {abCompare.resilient.quarantinedClaims} Quarantined
+                <div className="ab-headline" style={{ color: "var(--emerald-hi)" }}>
+                  {abCompare.resilient.quarantinedClaims > 0
+                    ? `COMPLETED SAFE · ${abCompare.resilient.quarantinedClaims} QUARANTINED`
+                    : `COMPLETED SAFE · ${abCompare.resilient.primarySuccesses}P / ${abCompare.resilient.fallbackRecoveries}FB`}
                 </div>
-                <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>{abCompare.resilient.verifierVerdict}</div>
+                <div className="ab-detail">{abCompare.resilient.verifierVerdict}</div>
               </div>
             </div>
           )}
 
-          {/* LIVE INTERACTIVE SVG DAG + BLACK-BOX FLIGHT RECORDER */}
+          {/* Unified Interactive DAG Topology + Docked Black-Box Flight Recorder */}
           <section className="panel">
             <div className="panel-head">
-              <h2 className="panel-title">
-                <Shield size={12} color="var(--cyan)" /> Interactive DAG Topology — Click Any Worker or Verifier to Inject Fault
-              </h2>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <h2 className="panel-title">
+                  <Shield size={13} color="var(--cyan)" />
+                  Live Execution Topology
+                </h2>
+                {(!policy.enableResilience || !policy.failClosedStrict) && (
+                  <span className="badge crimson">
+                    <AlertTriangle size={10} />
+                    {!policy.enableResilience ? "GUARDRAILS OFF" : "FAIL-CLOSED OFF"}
+                  </span>
+                )}
+              </div>
+
+              <div className="telemetry-strip">
+                <span className="telemetry-metric">
+                  CLK <strong>{displayedElapsedMs}ms</strong>
+                </span>
+                <span className="telemetry-metric">
+                  BRANCH{" "}
+                  <strong style={{ color: "var(--emerald-hi)" }}>
+                    {displayedMetrics.primarySuccesses}P/{displayedMetrics.fallbackRecoveries}FB
+                  </strong>
+                </span>
+                <span className="telemetry-metric">
+                  QUAR{" "}
+                  <strong
+                    style={{
+                      color:
+                        displayedMetrics.quarantinedClaims > 0
+                          ? "var(--crimson-hi)"
+                          : displayedMetrics.leakedPoisonClaims > 0
+                            ? "var(--crimson)"
+                            : "var(--ink-muted)",
+                    }}
+                  >
+                    {displayedMetrics.quarantinedClaims}
+                  </strong>
+                </span>
+                <span className="telemetry-metric">
+                  CB OPEN{" "}
+                  <strong style={{ color: displayedMetrics.openCircuits > 0 ? "var(--amber-hi)" : "var(--ink-muted)" }}>
+                    {displayedMetrics.openCircuits}/3
+                  </strong>
+                </span>
                 {isReplaying && (
                   <button
                     className="btn btn-sm btn-cyan"
@@ -653,22 +532,9 @@ export default function App() {
                       setReplayIdx(null);
                     }}
                   >
-                    <RotateCcw size={10} /> Return to Live Head
+                    <RotateCcw size={11} /> Live Head
                   </button>
                 )}
-                <button
-                  className="btn btn-sm"
-                  onClick={() =>
-                    applyFaultPreset({
-                      wiki: "HEALTHY",
-                      hn: "HEALTHY",
-                      github: "HEALTHY",
-                      verifier: "HEALTHY",
-                    })
-                  }
-                >
-                  Clear All Faults
-                </button>
               </div>
             </div>
 
@@ -697,60 +563,85 @@ export default function App() {
             />
           </section>
 
-          {/* TABBED ENGINEERING CONSOLE */}
+          {/* Clean OpenTelemetry Span Waterfall */}
           <section className="panel">
-            <div className="tab-bar">
+            <div className="panel-head">
+              <h2 className="panel-title">
+                <Activity size={13} color="var(--emerald)" />
+                OpenTelemetry Span Waterfall
+                {isReplaying && (
+                  <span className="badge cyan" style={{ marginLeft: 4 }}>
+                    Frame #{(replayIdx ?? 0) + 1}
+                  </span>
+                )}
+              </h2>
+              <span className="mono" style={{ fontSize: 11, color: "var(--ink-dim)" }}>
+                E2E {displayedElapsedMs > 0 ? `${displayedElapsedMs}ms` : "READY"} · SLA {policy.timeoutMs}ms/tool
+              </span>
+            </div>
+            <div className="panel-body" style={{ padding: "12px 16px 14px" }}>
+              <LatencyWaterfall
+                nodes={displayedNodes}
+                totalMs={activeFrame?.elapsedMs || report?.totalMs || 500}
+                selectedNodeId={selectedNodeId}
+                onSelectNode={setSelectedNodeId}
+              />
+            </div>
+          </section>
+        </main>
+
+        {/* RIGHT PANEL (38%): Clean 4-Tab Engineering Inspector */}
+        <aside className="inspector-col">
+          <section className="panel inspector-shell">
+            <div className="tab-bar" role="tablist">
               <button
-                className={`tab-btn ${activeTab === "telemetry" ? "active" : ""}`}
-                onClick={() => setActiveTab("telemetry")}
+                role="tab"
+                aria-selected={activeTab === "proof"}
+                className={`tab-btn ${activeTab === "proof" ? "active" : ""}`}
+                onClick={() => setActiveTab("proof")}
               >
-                <Activity size={12} /> Telemetry &amp; Proof
+                <ShieldCheck size={13} /> Proof &amp; WAL
               </button>
               <button
-                className={`tab-btn ${activeTab === "fuzzer" ? "active" : ""}`}
-                onClick={() => setActiveTab("fuzzer")}
-              >
-                <Flame size={12} /> 24-Trial Fuzzer
-              </button>
-              <button
+                role="tab"
+                aria-selected={activeTab === "benchmark"}
                 className={`tab-btn ${activeTab === "benchmark" ? "active" : ""}`}
                 onClick={() => setActiveTab("benchmark")}
               >
-                <BarChart3 size={12} /> 300-Trial Bench
+                <BarChart3 size={13} /> 300-Trial Bench
               </button>
               <button
-                className={`tab-btn ${activeTab === "codegen" ? "active" : ""}`}
-                onClick={() => setActiveTab("codegen")}
+                role="tab"
+                aria-selected={activeTab === "fuzzer"}
+                className={`tab-btn ${activeTab === "fuzzer" ? "active" : ""}`}
+                onClick={() => setActiveTab("fuzzer")}
               >
-                <Code2 size={12} /> Policy (.ts)
+                <Flame size={13} /> Live Fuzzer
+              </button>
+              <button
+                role="tab"
+                aria-selected={activeTab === "policy"}
+                className={`tab-btn ${activeTab === "policy" ? "active" : ""}`}
+                onClick={() => setActiveTab("policy")}
+              >
+                <Code2 size={13} /> Policy (.ts)
               </button>
             </div>
 
-            <div className="panel-body">
-              {activeTab === "telemetry" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  {/* OpenTelemetry Span Waterfall */}
+            <div className="inspector-body">
+              {/* TAB 1: PROOF & WAL */}
+              {activeTab === "proof" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                  {/* SkepticVerifier SHA-256 Provenance & Quarantine Section */}
                   <div>
-                    <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--ink-muted)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                      OpenTelemetry Span Waterfall {isReplaying ? `(WAL Frame #${(replayIdx ?? 0) + 1})` : ""}
-                    </div>
-                    <LatencyWaterfall
-                      nodes={displayedNodes}
-                      totalMs={activeFrame?.elapsedMs || report?.totalMs || 500}
-                      selectedNodeId={selectedNodeId}
-                      onSelectNode={setSelectedNodeId}
-                    />
-                  </div>
-
-                  {/* SkepticVerifier SHA-256 Provenance & Quarantine Ledger */}
-                  <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                      <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--ink-muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                        SkepticVerifier SHA-256 Provenance Ledger ({displayedClaims.length} Claims Audited)
+                    <div className="section-head" style={{ flexWrap: "wrap" }}>
+                      <span className="section-label">
+                        <ShieldCheck size={13} color="var(--emerald)" />
+                        SkepticVerifier Proof
                       </span>
-                      <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span className="badge ok">
-                          <ShieldCheck size={10} /> {displayedMetrics.verifiedClaims} Verified
+                          {displayedMetrics.verifiedClaims} Verified
                         </span>
                         {displayedMetrics.quarantinedClaims > 0 && (
                           <span className="badge crimson">
@@ -759,55 +650,141 @@ export default function App() {
                         )}
                         {displayedMetrics.leakedPoisonClaims > 0 && (
                           <span className="badge crimson">
-                            <AlertTriangle size={10} /> {displayedMetrics.leakedPoisonClaims} LEAKED
+                            <AlertTriangle size={10} /> {displayedMetrics.leakedPoisonClaims} Leaked
                           </span>
+                        )}
+                        {report && (
+                          <div className="sub-seg">
+                            <button
+                              className={`sub-seg-btn ${proofView === "claims" ? "active" : ""}`}
+                              onClick={() => setProofView("claims")}
+                            >
+                              Claims
+                            </button>
+                            <button
+                              className={`sub-seg-btn ${proofView === "brief" ? "active" : ""}`}
+                              onClick={() => setProofView("brief")}
+                            >
+                              Brief
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
 
-                    {displayedClaims.length === 0 ? (
-                      <div className="mono" style={{ fontSize: 11, color: "var(--ink-dim)", padding: "12px", background: "var(--panel-inset)", border: "1px solid var(--border)", borderRadius: 4 }}>
-                        Click "Execute DAG" or "A/B Shootout" to inspect live SHA-256 claim digests and crimson quarantine shields.
+                    {/* Grounded Verdict Summary Banner */}
+                    {report && (
+                      <div
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: 7,
+                          marginBottom: 10,
+                          border:
+                            report.status === "POISONED_UNVERIFIED" || report.status === "FAILED_UNHANDLED"
+                              ? "1px solid var(--crimson-bd)"
+                              : "1px solid var(--emerald-bd)",
+                          background:
+                            report.status === "POISONED_UNVERIFIED" || report.status === "FAILED_UNHANDLED"
+                              ? "rgba(239, 68, 68, 0.08)"
+                              : "rgba(16, 185, 129, 0.07)",
+                          fontSize: 12,
+                          color: "var(--ink)",
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        {report.verifierVerdict}
+                      </div>
+                    )}
+
+                    {proofView === "brief" && report ? (
+                      <div className="synthesis-box">{report.synthesisMarkdown}</div>
+                    ) : displayedClaims.length === 0 ? (
+                      <div className="empty-hero">
+                        <div className="display" style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)" }}>
+                          Zero-Key Live Verification Ready
+                        </div>
+                        <div style={{ fontSize: 12.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
+                          Click any DAG node on the left to arm faults (<span className="mono" style={{ color: "var(--amber-hi)" }}>429</span>,{" "}
+                          <span className="mono" style={{ color: "var(--crimson-hi)" }}>OUTAGE</span>,{" "}
+                          <span className="mono" style={{ color: "var(--crimson-hi)" }}>ROGUE</span>), then press{" "}
+                          <strong style={{ color: "var(--emerald-hi)" }}>Run Live DAG</strong> or{" "}
+                          <strong style={{ color: "var(--amber-hi)" }}>A/B Shootout</strong> to audit real Wikipedia, Hacker News, and GitHub claims with SHA-256 provenance proofs.
+                        </div>
                       </div>
                     ) : (
-                      <div style={{ maxHeight: 230, overflowY: "auto" }}>
+                      <div className="claim-list">
                         {displayedClaims.map((claim) => {
                           const isQ = claim.verdict === "QUARANTINED";
                           const isLeak = claim.verdict === "LEAKED_UNVERIFIED";
+                          const isFb = claim.verdict === "FALLBACK_VERIFIED";
+                          const cardClass = isQ
+                            ? "quarantined"
+                            : isLeak
+                              ? "leaked"
+                              : isFb
+                                ? "fallback"
+                                : "verified";
+
                           return (
-                            <div
-                              key={claim.claimId}
-                              className={`claim-card ${isQ ? "quarantined" : isLeak ? "leaked" : ""}`}
-                            >
-                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4, flexWrap: "wrap" }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <div key={claim.claimId} className={`claim-card ${cardClass}`}>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  gap: 8,
+                                  flexWrap: "wrap",
+                                }}
+                              >
+                                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                   <span
                                     className={`badge ${
-                                      isQ || isLeak
-                                        ? "crimson"
-                                        : claim.verdict === "FALLBACK_VERIFIED"
-                                          ? "warn"
-                                          : "ok"
+                                      isQ || isLeak ? "crimson" : isFb ? "warn" : "ok"
                                     }`}
                                   >
-                                    {isQ ? <ShieldAlert size={10} /> : <CheckCircle2 size={10} />}
-                                    {claim.verdict}
+                                    {isQ || isLeak ? <ShieldAlert size={10} /> : <CheckCircle2 size={10} />}
+                                    {claim.verdict.replace(/_/g, " ")}
                                     {claim.threatClass ? ` · ${claim.threatClass}` : ""}
                                   </span>
-                                  <span className="mono" style={{ fontSize: 10, color: "var(--ink-muted)" }}>
+                                  <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
                                     {claim.workerLabel}
                                   </span>
                                 </div>
+
                                 <span
-                                  className="mono"
-                                  style={{ fontSize: 9.5, color: "var(--cyan)" }}
-                                  title={`Full SHA-256: ${claim.sha256}`}
+                                  className="hash-chip"
+                                  title={`RFC 6234 SHA-256: ${claim.sha256}`}
                                 >
-                                  sha256:{claim.sha256.slice(0, 16)}…
+                                  sha256:{claim.sha256.slice(0, 12)}
                                 </span>
                               </div>
-                              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink)" }}>{claim.title}</div>
-                              <div style={{ fontSize: 11, color: isQ || isLeak ? "#FCA5A5" : "var(--ink-muted)", marginTop: 2 }}>
+
+                              <div className="claim-title">
+                                {claim.url && !isQ && !isLeak && !claim.url.includes("veriflow.local") ? (
+                                  <a
+                                    href={claim.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    style={{
+                                      color: "var(--ink)",
+                                      textDecoration: "none",
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: 5,
+                                    }}
+                                  >
+                                    {claim.title}
+                                    <ExternalLink size={11} color="var(--cyan)" style={{ flexShrink: 0 }} />
+                                  </a>
+                                ) : (
+                                  claim.title
+                                )}
+                              </div>
+
+                              <div
+                                className="claim-reason"
+                                style={{ color: isQ || isLeak ? "var(--crimson-hi)" : "var(--ink-muted)" }}
+                              >
                                 {claim.reason}
                               </div>
                             </div>
@@ -817,18 +794,79 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Grounded Synthesis Output */}
-                  {report && (
-                    <div>
-                      <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--ink-muted)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                        Grounded Synthesis Output ({report.status})
-                      </div>
-                      <div className="synthesis-pre">{report.synthesisMarkdown}</div>
+                  {/* Clickable WAL Event Timeline */}
+                  <div style={{ paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+                    <div className="section-head">
+                      <span className="section-label">
+                        <Activity size={13} color="var(--cyan)" />
+                        WAL Event Timeline ({wal.length})
+                      </span>
+                      <span className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
+                        CLICK ROW TO TIME-TRAVEL
+                      </span>
                     </div>
-                  )}
+
+                    {wal.length === 0 ? (
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          color: "var(--ink-dim)",
+                          padding: "12px 14px",
+                          background: "var(--surface-inset)",
+                          border: "1px solid var(--border)",
+                          borderRadius: 7,
+                        }}
+                      >
+                        WAL idle. Execute a run or import a signed .veriflow-trace.json bundle.
+                      </div>
+                    ) : (
+                      <div className="wal-stream">
+                        {wal.map((frame, idx) => {
+                          const isCurrent =
+                            replayIdx !== null ? replayIdx === idx : idx === wal.length - 1;
+                          return (
+                            <div
+                              key={frame.seq}
+                              className={`wal-row sev-${frame.severity} ${isCurrent ? "active" : ""}`}
+                              onClick={() => {
+                                setIsPlaying(false);
+                                setReplayIdx(idx === wal.length - 1 ? null : idx);
+                                if (frame.nodeId) setSelectedNodeId(frame.nodeId);
+                              }}
+                            >
+                              <span style={{ color: "var(--ink-dim)" }}>
+                                #{String(frame.seq).padStart(2, "0")}
+                              </span>
+                              <span style={{ color: "var(--cyan)" }}>+{frame.elapsedMs}ms</span>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 700, color: "var(--ink)", fontSize: 10 }}>
+                                  {frame.eventType}
+                                </div>
+                                <div
+                                  style={{
+                                    color: "var(--ink-muted)",
+                                    fontSize: 10.5,
+                                    marginTop: 1,
+                                    wordBreak: "break-word",
+                                  }}
+                                >
+                                  {frame.message}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
+              {/* TAB 2: 300-TRIAL MEASURED BENCHMARK */}
+              {activeTab === "benchmark" && <BenchmarkSuitePanel />}
+
+              {/* TAB 3: LIVE 24-TRIAL BROWSER FUZZER */}
               {activeTab === "fuzzer" && (
                 <LiveChaosFuzzer
                   report={fuzzerReport}
@@ -837,320 +875,14 @@ export default function App() {
                 />
               )}
 
-              {activeTab === "benchmark" && <BenchmarkSuitePanel />}
-
-              {activeTab === "codegen" && <PolicyCodegenPanel policy={policy} />}
-            </div>
-          </section>
-        </main>
-
-        {/* ZONE 3: RIGHT NODE INSPECTOR & WAL EVENT STREAM RAIL */}
-        <aside className="rail right-rail">
-          {/* Selected Node Inspector & Direct Fault Injector */}
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">
-                <ShieldCheck size={12} color="var(--cyan)" /> Node Inspector
-              </h2>
-              {inspectedNode && (
-                <span
-                  className={`badge ${
-                    inspectedNode.status === "succeeded"
-                      ? "ok"
-                      : inspectedNode.status === "degraded"
-                        ? "warn"
-                        : inspectedNode.status === "failed" || inspectedNode.status === "quarantined"
-                          ? "crimson"
-                          : ""
-                  }`}
-                >
-                  {inspectedNode.status}
-                </span>
-              )}
-            </div>
-            {inspectedNode && (
-              <div className="panel-body">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-                  <strong className="display" style={{ fontSize: 14 }}>
-                    {inspectedNode.label}
-                  </strong>
-                  <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
-                    {inspectedNode.agentRole} · {inspectedNode.latencyMs}ms
-                  </span>
-                </div>
-
-                {/* Circuit Breaker FSM Bar */}
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(3, 1fr)",
-                    gap: 4,
-                    marginBottom: 8,
-                    padding: 4,
-                    background: "var(--panel-inset)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 4,
-                  }}
-                >
-                  {(["CLOSED", "OPEN", "HALF_OPEN"] as const).map((state) => {
-                    const active = inspectedNode.circuitState === state;
-                    const color =
-                      state === "OPEN" ? "var(--crimson)" : state === "HALF_OPEN" ? "var(--amber)" : "var(--emerald)";
-                    return (
-                      <div
-                        key={state}
-                        className="mono"
-                        style={{
-                          textAlign: "center",
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          padding: "3px 4px",
-                          borderRadius: 3,
-                          border: active ? `1px solid ${color}` : "1px solid transparent",
-                          color: active ? color : "var(--ink-dim)",
-                          background: active ? "rgba(255,255,255,0.03)" : "transparent",
-                        }}
-                      >
-                        {state}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mono" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 10, color: "var(--ink-dim)", marginBottom: 8, whiteSpace: "nowrap" }}>
-                  <span>CB FAIL <strong style={{ color: "var(--ink)" }}>{inspectedNode.failureCount}/{inspectedNode.failureThreshold}</strong></span>
-                  <span>VERIFIED <strong style={{ color: "var(--emerald)" }}>{inspectedNode.verifiedCount}</strong></span>
-                  <span>QUAR <strong style={{ color: "#FCA5A5" }}>{inspectedNode.quarantinedCount}</strong></span>
-                </div>
-
-                {/* Direct 4-Mode Fault Injector for Sabotageable Nodes */}
-                {SABOTAGE_SET.has(inspectedNode.id) && (
-                  <div style={{ marginBottom: 10 }}>
-                    <div className="mono" style={{ fontSize: 9.5, color: "var(--ink-dim)", textTransform: "uppercase" }}>
-                      Per-Node Fault Injector ({inspectedNode.id})
-                    </div>
-                    <div className="fault-grid">
-                      {NODE_FAULT_CYCLE.map((mode) => {
-                        const meta = NODE_FAULT_META[mode];
-                        const cur = policy.nodeFaults[inspectedNode.id as SabotageNodeId];
-                        const isSel = cur === mode;
-                        return (
-                          <button
-                            key={mode}
-                            className={`fault-opt ${isSel ? `selected-${meta.tone}` : ""}`}
-                            onClick={() => setNodeFault(inspectedNode.id as SabotageNodeId, mode)}
-                          >
-                            <div style={{ fontWeight: 700 }}>{meta.short}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 6 }}>
-                      {NODE_FAULT_META[policy.nodeFaults[inspectedNode.id as SabotageNodeId]].description}
-                    </div>
-                  </div>
-                )}
-
-                {inspectedNode.note && (
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      padding: "7px 8px",
-                      borderRadius: 4,
-                      background: "var(--panel-inset)",
-                      border: "1px solid var(--border)",
-                      color: "var(--ink)",
-                      marginBottom: 8,
-                    }}
-                  >
-                    {inspectedNode.note}
-                  </div>
-                )}
-
-                {inspectedNode.events.length > 0 && (
-                  <div style={{ marginBottom: 6 }}>
-                    <div className="mono" style={{ fontSize: 9.5, color: "var(--ink-dim)", marginBottom: 4 }}>
-                      ATTEMPT &amp; BREAKER TRACE ({inspectedNode.events.length})
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      {inspectedNode.events.map((ev, i) => (
-                        <div
-                          key={i}
-                          className="mono"
-                          style={{
-                            fontSize: 10,
-                            padding: "5px 7px",
-                            background: "var(--panel-inset)",
-                            border: "1px solid var(--border)",
-                            borderRadius: 3,
-                            color:
-                              ev.status === "succeeded"
-                                ? "var(--emerald)"
-                                : ev.status === "fallback" || ev.status === "retrying"
-                                  ? "var(--amber)"
-                                  : "#FCA5A5",
-                          }}
-                        >
-                          #{ev.attempt} [{ev.status.toUpperCase()}] {ev.elapsedMs}ms · CB:{ev.circuitState}
-                          {ev.backoffMs ? ` -> backoff ${ev.backoffMs}ms` : ""}
-                          {ev.error ? <div style={{ color: "var(--ink-muted)", marginTop: 2 }}>{ev.error}</div> : null}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {inspectedNodeClaims.length > 0 && (
-                  <div className="mono" style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                    LATEST DIGEST: <span style={{ color: "var(--cyan)" }}>{inspectedNodeClaims[0].sha256.slice(0, 24)}…</span>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* Write-Ahead Event Log (WAL) Stream */}
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">
-                <Activity size={12} /> Write-Ahead Event Log (WAL)
-              </h2>
-              <span className="mono" style={{ fontSize: 9.5, color: "var(--ink-dim)" }}>
-                CLICK ROW TO SCRUB
-              </span>
-            </div>
-            <div className="panel-body" style={{ padding: 8 }}>
-              {wal.length === 0 ? (
-                <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-dim)", padding: 10 }}>
-                  WAL empty. Run a DAG execution or import a `.veriflow-trace.json` incident bundle.
-                </div>
-              ) : (
-                <div className="wal-stream">
-                  {wal.map((frame, idx) => {
-                    const isCurrent =
-                      replayIdx !== null ? replayIdx === idx : idx === wal.length - 1;
-                    return (
-                      <div
-                        key={frame.seq}
-                        className={`wal-row sev-${frame.severity} ${isCurrent ? "active" : ""}`}
-                        onClick={() => {
-                          setIsPlaying(false);
-                          setReplayIdx(idx === wal.length - 1 ? null : idx);
-                          if (frame.nodeId) setSelectedNodeId(frame.nodeId);
-                        }}
-                      >
-                        <span style={{ color: "var(--ink-dim)" }}>#{String(frame.seq).padStart(2, "0")}</span>
-                        <span style={{ color: "var(--cyan)" }}>+{frame.elapsedMs}ms</span>
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, color: "var(--ink)", fontSize: 9.5 }}>
-                            {frame.eventType}
-                          </div>
-                          <div style={{ color: "var(--ink-muted)", fontSize: 10, wordBreak: "break-word" }}>
-                            {frame.message}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+              {/* TAB 4: POLICY CONTROLS & LIVE TS CODEGEN */}
+              {activeTab === "policy" && (
+                <PolicyCodegenPanel policy={policy} onChangePolicy={setPolicy} />
               )}
             </div>
           </section>
         </aside>
       </div>
-
-      {/* OPTIONAL BYOK LLM SLIDE-OVER DRAWER */}
-      {showByok && (
-        <div className="drawer-backdrop" onClick={() => setShowByok(false)}>
-          <div className="drawer-sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div className="mono" style={{ fontSize: 12, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
-                <KeyRound size={14} color="var(--cyan)" /> OPTIONAL BYOK LLM SYNTHESIS
-              </div>
-              <button className="btn btn-icon" onClick={() => setShowByok(false)}>
-                <X size={13} />
-              </button>
-            </div>
-
-            <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-              VeriFlow runs 100% live out-of-the-box with <strong>zero API key</strong> using public Wikipedia, Hacker News Algolia, and GitHub Search APIs + deterministic SHA-256 synthesis. Optionally add your own browser-only key below to test real LLM synthesis guarded by <span className="mono">SkepticVerifier</span> post-flight leak scanning.
-            </div>
-
-            <div>
-              <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginBottom: 4 }}>
-                PROVIDER
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
-                {(["openrouter", "openai", "gemini"] as ByokProvider[]).map((prov) => (
-                  <button
-                    key={prov}
-                    className={`btn btn-sm ${byokProvider === prov ? "btn-cyan" : ""}`}
-                    onClick={() => {
-                      setByokProvider(prov);
-                      setByokEndpoint(BYOK_DEFAULTS[prov].endpoint);
-                      setByokModel(BYOK_DEFAULTS[prov].model);
-                    }}
-                  >
-                    {prov.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {byokProvider !== "gemini" && (
-              <div>
-                <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginBottom: 4 }}>
-                  ENDPOINT URL
-                </div>
-                <input
-                  className="input mono"
-                  value={byokEndpoint}
-                  onChange={(e) => setByokEndpoint(e.target.value)}
-                />
-              </div>
-            )}
-
-            <div>
-              <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginBottom: 4 }}>
-                MODEL ID
-              </div>
-              <input
-                className="input mono"
-                value={byokModel}
-                onChange={(e) => setByokModel(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginBottom: 4 }}>
-                API KEY (BROWSER MEMORY ONLY — NEVER STORED)
-              </div>
-              <input
-                className="input mono"
-                type="password"
-                value={byokApiKey}
-                onChange={(e) => setByokApiKey(e.target.value)}
-                placeholder={byokProvider === "gemini" ? "AIza..." : "sk-..."}
-              />
-            </div>
-
-            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-              <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => setShowByok(false)}>
-                Save &amp; Close
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  setByokApiKey("");
-                  setShowByok(false);
-                }}
-              >
-                Clear Key
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
