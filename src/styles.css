@@ -143,7 +143,7 @@ body {
 /* 3-ZONE CONTROL PLANE WORKBENCH */
 .workbench {
   display: grid;
-  grid-template-columns: 296px minmax(0, 1fr) 334px;
+  grid-template-columns: 276px minmax(0, 1fr) 316px;
   gap: 12px;
   padding: 12px 14px 20px;
   max-width: 1680px;
@@ -151,9 +151,9 @@ body {
   align-items: start;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1160px) {
   .workbench {
-    grid-template-columns: 276px minmax(0, 1fr);
+    grid-template-columns: 266px minmax(0, 1fr);
   }
   .right-rail {
     grid-column: 1 / -1;

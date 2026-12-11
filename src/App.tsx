@@ -704,25 +704,25 @@ export default function App() {
                 className={`tab-btn ${activeTab === "telemetry" ? "active" : ""}`}
                 onClick={() => setActiveTab("telemetry")}
               >
-                <Activity size={12} /> Telemetry, Provenance &amp; Synthesis
+                <Activity size={12} /> Telemetry &amp; Proof
               </button>
               <button
                 className={`tab-btn ${activeTab === "fuzzer" ? "active" : ""}`}
                 onClick={() => setActiveTab("fuzzer")}
               >
-                <Flame size={12} /> 24-Trial Live Fuzzer
+                <Flame size={12} /> 24-Trial Fuzzer
               </button>
               <button
                 className={`tab-btn ${activeTab === "benchmark" ? "active" : ""}`}
                 onClick={() => setActiveTab("benchmark")}
               >
-                <BarChart3 size={12} /> 300-Trial Benchmark
+                <BarChart3 size={12} /> 300-Trial Bench
               </button>
               <button
                 className={`tab-btn ${activeTab === "codegen" ? "active" : ""}`}
                 onClick={() => setActiveTab("codegen")}
               >
-                <Code2 size={12} /> Policy Codegen (.ts)
+                <Code2 size={12} /> Policy (.ts)
               </button>
             </div>
 
@@ -917,8 +917,10 @@ export default function App() {
                   })}
                 </div>
 
-                <div className="mono" style={{ fontSize: 10, color: "var(--ink-dim)", marginBottom: 8 }}>
-                  BREAKER FAILURES: <strong style={{ color: "var(--ink)" }}>{inspectedNode.failureCount}/{inspectedNode.failureThreshold}</strong> · VERIFIED: <strong style={{ color: "var(--emerald)" }}>{inspectedNode.verifiedCount}</strong> · QUARANTINED: <strong style={{ color: "#FCA5A5" }}>{inspectedNode.quarantinedCount}</strong>
+                <div className="mono" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 10, color: "var(--ink-dim)", marginBottom: 8, whiteSpace: "nowrap" }}>
+                  <span>CB FAIL <strong style={{ color: "var(--ink)" }}>{inspectedNode.failureCount}/{inspectedNode.failureThreshold}</strong></span>
+                  <span>VERIFIED <strong style={{ color: "var(--emerald)" }}>{inspectedNode.verifiedCount}</strong></span>
+                  <span>QUAR <strong style={{ color: "#FCA5A5" }}>{inspectedNode.quarantinedCount}</strong></span>
                 </div>
 
                 {/* Direct 4-Mode Fault Injector for Sabotageable Nodes */}
