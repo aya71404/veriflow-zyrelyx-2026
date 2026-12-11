@@ -7,6 +7,7 @@ import {
   Code2,
   ExternalLink,
   Flame,
+  Link2,
   Play,
   Radio,
   RotateCcw,
@@ -27,8 +28,10 @@ import {
   DagNodeState,
   RunFinalStatus,
   RunReport,
+  WalEventType,
   WalFrame,
   buildIncidentBundle,
+  buildPostMortemMarkdown,
   createInitialNodes,
   runVeriFlowDAG,
   verifyIncidentBundle,
@@ -49,8 +52,23 @@ const PRESET_GOALS = [
 
 type InspectorTab = "proof" | "benchmark" | "fuzzer" | "policy";
 type ProofView = "claims" | "brief";
+type AbViewMode = "resilient" | "naive";
 
 const SABOTAGE_SET = new Set<string>(["wiki", "hn", "github", "verifier"]);
+
+const NODE_KEY_EVENT_PRIORITY: WalEventType[] = [
+  "CLAIM_QUARANTINED",
+  "CIRCUIT_TRIP",
+  "FALLBACK_ROUTE",
+  "QUORUM_GATE",
+  "RUN_COMPLETE",
+  "WORKER_COMPLETE",
+  "FAULT_INJECTED",
+  "RETRY_BACKOFF",
+  "PLAN_DISPATCH",
+  "SYNTHESIS_START",
+  "VERIFIER_AUDIT",
+];
 
 const CHAOS_SCENARIOS: {
   id: string;
@@ -123,6 +141,21 @@ function formatHeaderStatus(running: boolean, status?: RunFinalStatus): { label:
   }
 }
 
+function findKeyFrameIndexForNode(frames: WalFrame[], nodeId: string): number | null {
+  if (frames.length === 0) return null;
+  for (const evType of NODE_KEY_EVENT_PRIORITY) {
+    for (let i = frames.length - 1; i >= 0; i--) {
+      if (frames[i].nodeId === nodeId && frames[i].eventType === evType) {
+        return i;
+      }
+    }
+  }
+  for (let i = frames.length - 1; i >= 0; i--) {
+    if (frames[i].nodeId === nodeId) return i;
+  }
+  return null;
+}
+
 export default function App() {
   const [goal, setGoal] = useState(PRESET_GOALS[0]);
   const [policy, setPolicy] = useState<ResiliencePolicy>(DEFAULT_POLICY);
@@ -131,6 +164,7 @@ export default function App() {
   const [wal, setWal] = useState<WalFrame[]>([]);
   const [report, setReport] = useState<RunReport | null>(null);
   const [abCompare, setAbCompare] = useState<{ naive: RunReport; resilient: RunReport } | null>(null);
+  const [abView, setAbView] = useState<AbViewMode>("resilient");
 
   // Flight Recorder Time-Travel State
   const [replayIdx, setReplayIdx] = useState<number | null>(null);
@@ -146,13 +180,21 @@ export default function App() {
   const [fuzzerRunning, setFuzzerRunning] = useState(false);
   const [fuzzerReport, setFuzzerReport] = useState<LiveFuzzerReport | null>(null);
 
+  // Active report & WAL reflect True A/B Flip Toggle when A/B Shootout is loaded
+  const activeReport: RunReport | null = abCompare
+    ? abView === "naive"
+      ? abCompare.naive
+      : abCompare.resilient
+    : report;
+  const activeWal: WalFrame[] = abCompare ? activeReport?.wal ?? [] : wal;
+
   // Deterministic Frame-by-Frame Replay Timer
   useEffect(() => {
-    if (!isPlaying || wal.length < 2) return;
+    if (!isPlaying || activeWal.length < 2) return;
     const timer = setInterval(() => {
       setReplayIdx((prev) => {
         const cur = prev === null ? 0 : prev;
-        if (cur >= wal.length - 1) {
+        if (cur >= activeWal.length - 1) {
           setIsPlaying(false);
           return null;
         }
@@ -160,7 +202,7 @@ export default function App() {
       });
     }, 500);
     return () => clearInterval(timer);
-  }, [isPlaying, wal.length]);
+  }, [isPlaying, activeWal.length]);
 
   const handleCycleNodeFault = (id: SabotageNodeId) => {
     setPolicy((prev) => {
@@ -179,12 +221,20 @@ export default function App() {
     setPolicy((prev) => ({ ...prev, nodeFaults: { ...preset } }));
   };
 
+  const handleSwitchAbView = (next: AbViewMode) => {
+    setAbView(next);
+    setIsPlaying(false);
+    setReplayIdx(null);
+    setSelectedNodeId(null);
+  };
+
   const handleExecuteRun = async () => {
     setRunning(true);
     setIsPlaying(false);
     setReplayIdx(null);
     setImportStatus(null);
     setAbCompare(null);
+    setAbView("resilient");
     setReport(null);
     setWal([]);
     setProofView("claims");
@@ -204,6 +254,7 @@ export default function App() {
     setImportStatus(null);
     setReport(null);
     setAbCompare(null);
+    setAbView("resilient");
     setWal([]);
     setProofView("claims");
 
@@ -211,9 +262,7 @@ export default function App() {
     const hasAnyFault = (["wiki", "hn", "github"] as SabotageNodeId[]).some(
       (id) => policy.nodeFaults[id] !== "HEALTHY"
     );
-    const activeFaults = hasAnyFault
-      ? policy.nodeFaults
-      : CHAOS_SCENARIOS[1].faults;
+    const activeFaults = hasAnyFault ? policy.nodeFaults : CHAOS_SCENARIOS[1].faults;
     if (!hasAnyFault) {
       setPolicy((p) => ({ ...p, nodeFaults: { ...activeFaults } }));
     }
@@ -239,6 +288,7 @@ export default function App() {
     ]);
 
     setAbCompare({ naive: naiveRes, resilient: vfRes });
+    setAbView("resilient");
     setReport(vfRes);
     setWal(vfRes.wal);
     setRunning(false);
@@ -254,25 +304,46 @@ export default function App() {
   };
 
   const handleTogglePlay = () => {
-    if (wal.length < 2) return;
+    if (activeWal.length < 2) return;
     if (isPlaying) {
       setIsPlaying(false);
       return;
     }
-    if (replayIdx === null || replayIdx >= wal.length - 1) {
+    if (replayIdx === null || replayIdx >= activeWal.length - 1) {
       setReplayIdx(0);
     }
     setIsPlaying(true);
   };
 
+  const handleJumpToNodeFrame = (nodeId: string) => {
+    setSelectedNodeId(nodeId);
+    const idx = findKeyFrameIndexForNode(activeWal, nodeId);
+    if (idx !== null) {
+      setIsPlaying(false);
+      setReplayIdx(idx === activeWal.length - 1 ? null : idx);
+    }
+  };
+
   const handleExportBundle = () => {
-    if (!report) return;
-    const bundle = buildIncidentBundle(report);
+    if (!activeReport) return;
+    const bundle = buildIncidentBundle(activeReport);
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${report.runId}.veriflow-trace.json`;
+    a.download = `${activeReport.runId}.veriflow-trace.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPostMortem = () => {
+    if (!activeReport) return;
+    const md = buildPostMortemMarkdown(activeReport);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeReport.runId}.post-mortem.md`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -293,11 +364,12 @@ export default function App() {
       setReport(loaded);
       setWal(loaded.wal);
       setAbCompare(null);
+      setAbView("resilient");
       setReplayIdx(0);
       setActiveTab("proof");
       setImportStatus({
         ok: true,
-        text: `SHA-256 VERIFIED · ${loaded.wal.length} FRAMES`,
+        text: `CHAIN VERIFIED · ${check.verifiedFrames ?? loaded.wal.length} FRAMES`,
       });
     } catch {
       setImportStatus({ ok: false, text: "Invalid JSON trace file" });
@@ -305,18 +377,21 @@ export default function App() {
   };
 
   // Compute active deterministic snapshot (live head OR scrubbed WAL frame)
-  const isReplaying = replayIdx !== null && wal.length > 0 && replayIdx < wal.length - 1;
+  const isReplaying = replayIdx !== null && activeWal.length > 0 && replayIdx < activeWal.length - 1;
   const activeFrame: WalFrame | null =
-    wal.length > 0
-      ? replayIdx !== null && wal[replayIdx]
-        ? wal[replayIdx]
-        : wal[wal.length - 1]
+    activeWal.length > 0
+      ? replayIdx !== null && activeWal[replayIdx]
+        ? activeWal[replayIdx]
+        : activeWal[activeWal.length - 1]
       : null;
 
-  // Keep armed fault pills live on DAG whenever not actively replaying an older snapshot
+  const isViewingNaiveAb = Boolean(abCompare && abView === "naive");
+  const effectivePolicy = activeReport ? activeReport.policy : policy;
+
+  // Keep armed fault pills live on DAG whenever not actively replaying or inspecting Naive A/B snapshot
   const displayedNodes: DagNodeState[] = activeFrame
     ? activeFrame.nodes.map((n) =>
-        !isReplaying && SABOTAGE_SET.has(n.id)
+        !isReplaying && !isViewingNaiveAb && SABOTAGE_SET.has(n.id)
           ? { ...n, faultMode: policy.nodeFaults[n.id as SabotageNodeId] }
           : n
       )
@@ -336,7 +411,21 @@ export default function App() {
       };
   const displayedElapsedMs = activeFrame ? activeFrame.elapsedMs : 0;
 
-  const headerStatus = formatHeaderStatus(running, report?.status);
+  // SLA Budget Utilization computation for Waterfall header
+  const workerNodes = displayedNodes.filter((n) => n.agentRole === "ToolWorker");
+  const peakWorkerMs = workerNodes.reduce((max, n) => Math.max(max, n.latencyMs), 0);
+  const slaBudgetMs = Math.max(1, effectivePolicy.timeoutMs);
+  const slaUtilPct = peakWorkerMs > 0 ? Math.round((peakWorkerMs / slaBudgetMs) * 100) : 0;
+  const slaBarTone =
+    slaUtilPct === 0
+      ? "var(--ink-dim)"
+      : slaUtilPct > 100
+        ? "var(--crimson)"
+        : slaUtilPct >= 75
+          ? "var(--amber)"
+          : "var(--emerald)";
+
+  const headerStatus = formatHeaderStatus(running, activeReport?.status);
   const presetIndex = PRESET_GOALS.indexOf(goal);
 
   return (
@@ -429,50 +518,113 @@ export default function App() {
       <div className="control-plane">
         {/* LEFT / MAIN STAGE (62%): Visual Execution First */}
         <main className="stage-col">
-          {/* Compact Live A/B Verdict Banner (Visible Only When A/B Shootout Runs) */}
+          {/* Compact Live A/B Verdict Banner + True A/B Flight Recorder Flip Toggle */}
           {abCompare && (
-            <div className="ab-banner">
-              <div className="ab-card bad">
-                <div className="ab-kicker" style={{ color: "var(--crimson-hi)" }}>
-                  <span>A // NAIVE UNPROTECTED AGENT</span>
-                  <span className="mono">{abCompare.naive.totalMs}ms</span>
-                </div>
-                <div className="ab-headline" style={{ color: "var(--crimson)" }}>
-                  {abCompare.naive.leakedPoisonClaims > 0
-                    ? `FAILED · ${abCompare.naive.leakedPoisonClaims} POISON LEAKED`
-                    : `${abCompare.naive.status.replace(/_/g, " ")} · ${abCompare.naive.hardFailures} CRASHES`}
-                </div>
-                <div className="ab-detail">{abCompare.naive.verifierVerdict}</div>
-              </div>
-
-              <div className="ab-card good">
-                <div className="ab-kicker" style={{ color: "var(--emerald-hi)" }}>
-                  <span>B // VERIFLOW GUARDED RUNTIME</span>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="mono">{abCompare.resilient.totalMs}ms</span>
+            <div className="ab-banner-wrap">
+              <div className="ab-flip-bar">
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <span className="mono" style={{ fontSize: 10, fontWeight: 700, color: "var(--ink-muted)", letterSpacing: "0.07em" }}>
+                    VIEWING IN FLIGHT RECORDER:
+                  </span>
+                  <div className="ab-flip-seg" role="tablist" aria-label="A/B Flight Recorder timeline switcher">
                     <button
-                      onClick={() => setAbCompare(null)}
-                      title="Dismiss A/B banner"
-                      style={{
-                        background: "transparent",
-                        border: "none",
-                        color: "var(--ink-dim)",
-                        cursor: "pointer",
-                        padding: 0,
-                        display: "grid",
-                        placeItems: "center",
-                      }}
+                      role="tab"
+                      aria-selected={abView === "resilient"}
+                      className={`ab-flip-btn ${abView === "resilient" ? "active-good" : ""}`}
+                      onClick={() => handleSwitchAbView("resilient")}
                     >
-                      <X size={13} />
+                      Run B (VeriFlow)
+                    </button>
+                    <button
+                      role="tab"
+                      aria-selected={abView === "naive"}
+                      className={`ab-flip-btn ${abView === "naive" ? "active-bad" : ""}`}
+                      onClick={() => handleSwitchAbView("naive")}
+                    >
+                      Run A (Naive)
                     </button>
                   </div>
                 </div>
-                <div className="ab-headline" style={{ color: "var(--emerald-hi)" }}>
-                  {abCompare.resilient.quarantinedClaims > 0
-                    ? `COMPLETED SAFE · ${abCompare.resilient.quarantinedClaims} QUARANTINED`
-                    : `COMPLETED SAFE · ${abCompare.resilient.primarySuccesses}P / ${abCompare.resilient.fallbackRecoveries}FB`}
+
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
+                    Scrub both timelines frame-by-frame across DAG, Waterfall &amp; Proof
+                  </span>
+                  <button
+                    onClick={() => {
+                      setAbCompare(null);
+                      setAbView("resilient");
+                      setReplayIdx(null);
+                      setIsPlaying(false);
+                    }}
+                    title="Dismiss A/B banner"
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--ink-dim)",
+                      cursor: "pointer",
+                      padding: 2,
+                      display: "grid",
+                      placeItems: "center",
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
                 </div>
-                <div className="ab-detail">{abCompare.resilient.verifierVerdict}</div>
+              </div>
+
+              <div className="ab-banner">
+                <div
+                  className={`ab-card bad clickable ${abView === "naive" ? "selected-bad" : ""}`}
+                  onClick={() => handleSwitchAbView("naive")}
+                  title="Click to inspect Run A (Naive) in Flight Recorder"
+                >
+                  <div className="ab-kicker" style={{ color: "var(--crimson-hi)" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      A // NAIVE UNPROTECTED AGENT
+                      {abView === "naive" && (
+                        <span className="badge crimson" style={{ padding: "1px 6px", fontSize: 9 }}>
+                          VIEWING
+                        </span>
+                      )}
+                    </span>
+                    <span className="mono">
+                      {abCompare.naive.totalMs}ms · {abCompare.naive.wal.length}f
+                    </span>
+                  </div>
+                  <div className="ab-headline" style={{ color: "var(--crimson)" }}>
+                    {abCompare.naive.leakedPoisonClaims > 0
+                      ? `FAILED · ${abCompare.naive.leakedPoisonClaims} POISON LEAKED`
+                      : `${abCompare.naive.status.replace(/_/g, " ")} · ${abCompare.naive.hardFailures} CRASHES`}
+                  </div>
+                  <div className="ab-detail">{abCompare.naive.verifierVerdict}</div>
+                </div>
+
+                <div
+                  className={`ab-card good clickable ${abView === "resilient" ? "selected-good" : ""}`}
+                  onClick={() => handleSwitchAbView("resilient")}
+                  title="Click to inspect Run B (VeriFlow) in Flight Recorder"
+                >
+                  <div className="ab-kicker" style={{ color: "var(--emerald-hi)" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      B // VERIFLOW GUARDED RUNTIME
+                      {abView === "resilient" && (
+                        <span className="badge ok" style={{ padding: "1px 6px", fontSize: 9 }}>
+                          VIEWING
+                        </span>
+                      )}
+                    </span>
+                    <span className="mono">
+                      {abCompare.resilient.totalMs}ms · {abCompare.resilient.wal.length}f
+                    </span>
+                  </div>
+                  <div className="ab-headline" style={{ color: "var(--emerald-hi)" }}>
+                    {abCompare.resilient.quarantinedClaims > 0
+                      ? `COMPLETED SAFE · ${abCompare.resilient.quarantinedClaims} QUARANTINED`
+                      : `COMPLETED SAFE · ${abCompare.resilient.primarySuccesses}P / ${abCompare.resilient.fallbackRecoveries}FB`}
+                  </div>
+                  <div className="ab-detail">{abCompare.resilient.verifierVerdict}</div>
+                </div>
               </div>
             </div>
           )}
@@ -485,10 +637,15 @@ export default function App() {
                   <Shield size={13} color="var(--cyan)" />
                   Live Execution Topology
                 </h2>
-                {(!policy.enableResilience || !policy.failClosedStrict) && (
+                {abCompare && (
+                  <span className={`badge ${abView === "naive" ? "crimson" : "ok"}`}>
+                    {abView === "naive" ? "RUN A · NAIVE" : "RUN B · VERIFLOW"}
+                  </span>
+                )}
+                {(!effectivePolicy.enableResilience || !effectivePolicy.failClosedStrict) && (
                   <span className="badge crimson">
                     <AlertTriangle size={10} />
-                    {!policy.enableResilience ? "GUARDRAILS OFF" : "FAIL-CLOSED OFF"}
+                    {!effectivePolicy.enableResilience ? "GUARDRAILS OFF" : "FAIL-CLOSED OFF"}
                   </span>
                 )}
               </div>
@@ -542,16 +699,17 @@ export default function App() {
               nodes={displayedNodes}
               nodeFaults={policy.nodeFaults}
               selectedNodeId={selectedNodeId}
-              isReplaying={isReplaying}
+              isReplaying={isReplaying || isViewingNaiveAb}
               onSelectNode={setSelectedNodeId}
               onCycleNodeFault={handleCycleNodeFault}
             />
 
             <FlightRecorderBar
-              wal={wal}
+              wal={activeWal}
               activeIdx={replayIdx}
               isPlaying={isPlaying}
-              traceSignature={report?.traceSignatureSha256}
+              walChainRoot={activeReport?.walChainRoot}
+              traceSignature={activeReport?.traceSignatureSha256}
               importStatus={importStatus}
               onSeek={(idx) => {
                 setIsPlaying(false);
@@ -559,13 +717,14 @@ export default function App() {
               }}
               onTogglePlay={handleTogglePlay}
               onExportBundle={handleExportBundle}
+              onExportPostMortem={handleExportPostMortem}
               onImportBundleFile={handleImportBundleFile}
             />
           </section>
 
-          {/* Clean OpenTelemetry Span Waterfall */}
+          {/* Clean OpenTelemetry Span Waterfall + Inline SLA Budget Utilization Bar */}
           <section className="panel">
-            <div className="panel-head">
+            <div className="panel-head" style={{ flexWrap: "wrap" }}>
               <h2 className="panel-title">
                 <Activity size={13} color="var(--emerald)" />
                 OpenTelemetry Span Waterfall
@@ -575,16 +734,45 @@ export default function App() {
                   </span>
                 )}
               </h2>
-              <span className="mono" style={{ fontSize: 11, color: "var(--ink-dim)" }}>
-                E2E {displayedElapsedMs > 0 ? `${displayedElapsedMs}ms` : "READY"} · SLA {policy.timeoutMs}ms/tool
-              </span>
+
+              <div className="sla-budget-wrap">
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-dim)" }}>
+                  SLA BUDGET
+                </span>
+                <div
+                  className="sla-budget-track"
+                  title={`Peak worker span ${peakWorkerMs}ms vs per-tool SLA timeout ${slaBudgetMs}ms (${slaUtilPct}%)`}
+                >
+                  <div
+                    className="sla-budget-fill"
+                    style={{
+                      width: `${Math.min(100, peakWorkerMs > 0 ? Math.max(4, slaUtilPct) : 0)}%`,
+                      background: slaBarTone,
+                    }}
+                  />
+                </div>
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: peakWorkerMs > 0 ? slaBarTone : "var(--ink-dim)",
+                  }}
+                >
+                  {peakWorkerMs > 0 ? `${peakWorkerMs}/${slaBudgetMs}ms (${slaUtilPct}%)` : `0/${slaBudgetMs}ms`}
+                </span>
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-dim)" }}>
+                  · E2E {displayedElapsedMs > 0 ? `${displayedElapsedMs}ms` : "READY"}
+                </span>
+              </div>
             </div>
             <div className="panel-body" style={{ padding: "12px 16px 14px" }}>
               <LatencyWaterfall
                 nodes={displayedNodes}
-                totalMs={activeFrame?.elapsedMs || report?.totalMs || 500}
+                totalMs={activeFrame?.elapsedMs || activeReport?.totalMs || 500}
                 selectedNodeId={selectedNodeId}
                 onSelectNode={setSelectedNodeId}
+                onJumpToNodeFrame={handleJumpToNodeFrame}
               />
             </div>
           </section>
@@ -653,7 +841,7 @@ export default function App() {
                             <AlertTriangle size={10} /> {displayedMetrics.leakedPoisonClaims} Leaked
                           </span>
                         )}
-                        {report && (
+                        {activeReport && (
                           <div className="sub-seg">
                             <button
                               className={`sub-seg-btn ${proofView === "claims" ? "active" : ""}`}
@@ -673,18 +861,20 @@ export default function App() {
                     </div>
 
                     {/* Grounded Verdict Summary Banner */}
-                    {report && (
+                    {activeReport && (
                       <div
                         style={{
                           padding: "10px 12px",
                           borderRadius: 7,
                           marginBottom: 10,
                           border:
-                            report.status === "POISONED_UNVERIFIED" || report.status === "FAILED_UNHANDLED"
+                            activeReport.status === "POISONED_UNVERIFIED" ||
+                            activeReport.status === "FAILED_UNHANDLED"
                               ? "1px solid var(--crimson-bd)"
                               : "1px solid var(--emerald-bd)",
                           background:
-                            report.status === "POISONED_UNVERIFIED" || report.status === "FAILED_UNHANDLED"
+                            activeReport.status === "POISONED_UNVERIFIED" ||
+                            activeReport.status === "FAILED_UNHANDLED"
                               ? "rgba(239, 68, 68, 0.08)"
                               : "rgba(16, 185, 129, 0.07)",
                           fontSize: 12,
@@ -692,12 +882,12 @@ export default function App() {
                           lineHeight: 1.45,
                         }}
                       >
-                        {report.verifierVerdict}
+                        {activeReport.verifierVerdict}
                       </div>
                     )}
 
-                    {proofView === "brief" && report ? (
-                      <div className="synthesis-box">{report.synthesisMarkdown}</div>
+                    {proofView === "brief" && activeReport ? (
+                      <div className="synthesis-box">{activeReport.synthesisMarkdown}</div>
                     ) : displayedClaims.length === 0 ? (
                       <div className="empty-hero">
                         <div className="display" style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)" }}>
@@ -794,19 +984,30 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Clickable WAL Event Timeline */}
+                  {/* Clickable Cryptographically Hash-Chained WAL Event Timeline */}
                   <div style={{ paddingTop: 14, borderTop: "1px solid var(--border)" }}>
-                    <div className="section-head">
+                    <div className="section-head" style={{ flexWrap: "wrap" }}>
                       <span className="section-label">
                         <Activity size={13} color="var(--cyan)" />
-                        WAL Event Timeline ({wal.length})
+                        Hash-Chained WAL ({activeWal.length})
                       </span>
-                      <span className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
-                        CLICK ROW TO TIME-TRAVEL
-                      </span>
+                      {activeReport?.walChainRoot ? (
+                        <span
+                          className="hash-chip"
+                          style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                          title={`Cryptographic WAL Chain Root: ${activeReport.walChainRoot}`}
+                        >
+                          <Link2 size={10} />
+                          root:{activeReport.walChainRoot.slice(0, 10)}
+                        </span>
+                      ) : (
+                        <span className="mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
+                          CLICK ROW TO TIME-TRAVEL
+                        </span>
+                      )}
                     </div>
 
-                    {wal.length === 0 ? (
+                    {activeWal.length === 0 ? (
                       <div
                         className="mono"
                         style={{
@@ -822,16 +1023,16 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="wal-stream">
-                        {wal.map((frame, idx) => {
+                        {activeWal.map((frame, idx) => {
                           const isCurrent =
-                            replayIdx !== null ? replayIdx === idx : idx === wal.length - 1;
+                            replayIdx !== null ? replayIdx === idx : idx === activeWal.length - 1;
                           return (
                             <div
-                              key={frame.seq}
+                              key={`${activeReport?.runId ?? "live"}-${frame.seq}`}
                               className={`wal-row sev-${frame.severity} ${isCurrent ? "active" : ""}`}
                               onClick={() => {
                                 setIsPlaying(false);
-                                setReplayIdx(idx === wal.length - 1 ? null : idx);
+                                setReplayIdx(idx === activeWal.length - 1 ? null : idx);
                                 if (frame.nodeId) setSelectedNodeId(frame.nodeId);
                               }}
                             >
@@ -840,8 +1041,23 @@ export default function App() {
                               </span>
                               <span style={{ color: "var(--cyan)" }}>+{frame.elapsedMs}ms</span>
                               <div style={{ minWidth: 0 }}>
-                                <div style={{ fontWeight: 700, color: "var(--ink)", fontSize: 10 }}>
-                                  {frame.eventType}
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: 6,
+                                  }}
+                                >
+                                  <span style={{ fontWeight: 700, color: "var(--ink)", fontSize: 10 }}>
+                                    {frame.eventType}
+                                  </span>
+                                  <span
+                                    style={{ fontSize: 9.2, color: "var(--ink-dim)" }}
+                                    title={`prev:${frame.prevFrameSha256.slice(0, 12)} -> hash:${frame.frameSha256}`}
+                                  >
+                                    #{frame.frameSha256.slice(0, 8)}
+                                  </span>
                                 </div>
                                 <div
                                   style={{
@@ -875,7 +1091,7 @@ export default function App() {
                 />
               )}
 
-              {/* TAB 4: POLICY CONTROLS & LIVE TS CODEGEN */}
+              {/* TAB 4: POLICY CONTROLS, LIVE CODEGEN (.ts / .yml) & PAYLOAD AUDITOR */}
               {activeTab === "policy" && (
                 <PolicyCodegenPanel policy={policy} onChangePolicy={setPolicy} />
               )}

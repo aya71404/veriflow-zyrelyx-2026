@@ -522,8 +522,65 @@ body {
 }
 
 /* ==========================================================================
-   LIVE A/B VERDICT BANNER
+   LIVE A/B VERDICT BANNER + FLIGHT RECORDER FLIP TOGGLE
    ========================================================================== */
+.ab-banner-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ab-flip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elev);
+}
+
+.ab-flip-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 3px;
+  border-radius: 6px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+}
+
+.ab-flip-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ab-flip-btn:hover {
+  color: var(--ink);
+}
+
+.ab-flip-btn.active-good {
+  background: var(--emerald-bg);
+  border-color: var(--emerald-bd);
+  color: var(--emerald-hi);
+}
+
+.ab-flip-btn.active-bad {
+  background: var(--crimson-bg);
+  border-color: var(--crimson-bd);
+  color: var(--crimson-hi);
+}
+
 .ab-banner {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -545,16 +602,31 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+}
+
+.ab-card.clickable {
+  cursor: pointer;
 }
 
 .ab-card.bad {
-  border-color: rgba(239, 68, 68, 0.42);
-  background: linear-gradient(135deg, rgba(239, 68, 68, 0.1), var(--surface) 60%);
+  border-color: rgba(239, 68, 68, 0.36);
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.09), var(--surface) 60%);
+}
+
+.ab-card.bad.selected-bad {
+  border-color: rgba(239, 68, 68, 0.82);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.3), 0 0 18px rgba(239, 68, 68, 0.14);
 }
 
 .ab-card.good {
-  border-color: rgba(16, 185, 129, 0.42);
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), var(--surface) 60%);
+  border-color: rgba(16, 185, 129, 0.36);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.09), var(--surface) 60%);
+}
+
+.ab-card.good.selected-good {
+  border-color: rgba(16, 185, 129, 0.82);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.3), 0 0 18px rgba(16, 185, 129, 0.14);
 }
 
 .ab-kicker {
@@ -598,6 +670,86 @@ body {
 
 .dag-node-group:hover .dag-node-body {
   filter: brightness(1.16);
+}
+
+@keyframes vf-dash-flow {
+  from {
+    stroke-dashoffset: 22;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.vf-conduit-flow {
+  animation: vf-dash-flow 0.9s linear infinite;
+}
+
+/* ==========================================================================
+   WATERFALL SLA BUDGET BAR & MULTI-SEGMENT SUB-BAR LEGEND
+   ========================================================================== */
+.sla-budget-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sla-budget-track {
+  width: 96px;
+  height: 7px;
+  border-radius: 4px;
+  background: #080b10;
+  border: 1px solid var(--border-hi);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sla-budget-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.wf-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  padding: 0 8px 4px;
+}
+
+.wf-legend-items {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wf-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wf-swatch {
+  width: 10px;
+  height: 7px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.wf-seg-trace {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  padding-left: 1px;
 }
 
 .recorder-deck {
@@ -1075,7 +1227,63 @@ body {
   font-size: 11.5px;
   line-height: 1.56;
   color: #cbd5e1;
-  max-height: 360px;
+  max-height: 300px;
   overflow: auto;
   margin: 0;
+}
+
+/* ==========================================================================
+   INLINE UNTRUSTED PAYLOAD AUDITOR SANDBOX (POLICY TAB)
+   ========================================================================== */
+.sandbox-card {
+  padding: 13px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hi);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.04), var(--surface-inset) 50%);
+}
+
+.sandbox-textarea {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+  background: #080b10;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 9px 11px;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.48;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sandbox-textarea:focus {
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+}
+
+.sandbox-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-hi);
+  background: #080b10;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.sandbox-digest-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(8, 11, 16, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.22);
 }

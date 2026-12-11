@@ -1,4 +1,5 @@
 import {
+  AttemptSegment,
   CircuitBreaker,
   CircuitState,
   NodeFaultMode,
@@ -38,6 +39,7 @@ export interface DagNodeState {
   failureThreshold: number;
   faultMode?: NodeFaultMode;
   events: RetryEvent[];
+  attempts: AttemptSegment[];
   payload?: ToolPayload;
   quarantinedCount: number;
   verifiedCount: number;
@@ -69,6 +71,9 @@ export interface WalMetricsSnapshot {
   openCircuits: number;
 }
 
+export const GENESIS_WAL_HASH =
+  "0000000000000000000000000000000000000000000000000000000000000000";
+
 export interface WalFrame {
   seq: number;
   elapsedMs: number;
@@ -78,6 +83,8 @@ export interface WalFrame {
   severity: "INFO" | "OK" | "WARN" | "CRITICAL";
   message: string;
   payloadHash?: string;
+  prevFrameSha256: string;
+  frameSha256: string;
   nodes: DagNodeState[];
   claims: ClaimAuditRecord[];
   metrics: WalMetricsSnapshot;
@@ -109,20 +116,56 @@ export interface RunReport {
   nodes: DagNodeState[];
   claims: ClaimAuditRecord[];
   wal: WalFrame[];
+  walChainRoot: string;
   traceSignatureSha256: string;
 }
 
 export interface IncidentBundle {
   format: "veriflow-trace-v2";
   exportedAt: string;
+  walChainRoot: string;
   bundleSignatureSha256: string;
   report: RunReport;
+}
+
+export interface BundleVerificationResult {
+  valid: boolean;
+  bundle?: IncidentBundle;
+  verifiedFrames?: number;
+  walChainRoot?: string;
+  corruptedFrameIndex?: number;
+  error?: string;
+}
+
+export function computeWalFrameHash(frame: Omit<WalFrame, "frameSha256">): string {
+  const canonical = JSON.stringify({
+    prevFrameSha256: frame.prevFrameSha256,
+    seq: frame.seq,
+    elapsedMs: frame.elapsedMs,
+    wallTime: frame.wallTime,
+    eventType: frame.eventType,
+    nodeId: frame.nodeId ?? null,
+    severity: frame.severity,
+    message: frame.message,
+    payloadHash: frame.payloadHash ?? null,
+    nodes: frame.nodes,
+    claims: frame.claims,
+    metrics: frame.metrics,
+  });
+  return sha256Hex(canonical);
 }
 
 function cloneNodes(nodes: DagNodeState[]): DagNodeState[] {
   return nodes.map((n) => ({
     ...n,
     events: n.events.map((e) => ({ ...e })),
+    attempts: n.attempts.map((a) => ({ ...a })),
+    payload: n.payload
+      ? {
+          ...n.payload,
+          items: n.payload.items.map((it) => ({ ...it })),
+        }
+      : undefined,
   }));
 }
 
@@ -144,6 +187,7 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
       failureCount: 0,
       failureThreshold: th,
       events: [],
+      attempts: [],
       quarantinedCount: 0,
       verifiedCount: 0,
     },
@@ -159,6 +203,7 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
       failureThreshold: th,
       faultMode: policy.nodeFaults.wiki,
       events: [],
+      attempts: [],
       quarantinedCount: 0,
       verifiedCount: 0,
     },
@@ -174,6 +219,7 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
       failureThreshold: th,
       faultMode: policy.nodeFaults.hn,
       events: [],
+      attempts: [],
       quarantinedCount: 0,
       verifiedCount: 0,
     },
@@ -189,6 +235,7 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
       failureThreshold: th,
       faultMode: policy.nodeFaults.github,
       events: [],
+      attempts: [],
       quarantinedCount: 0,
       verifiedCount: 0,
     },
@@ -204,6 +251,7 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
       failureThreshold: th,
       faultMode: policy.nodeFaults.verifier,
       events: [],
+      attempts: [],
       quarantinedCount: 0,
       verifiedCount: 0,
     },
@@ -218,6 +266,7 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
       failureCount: 0,
       failureThreshold: th,
       events: [],
+      attempts: [],
       quarantinedCount: 0,
       verifiedCount: 0,
     },
@@ -225,26 +274,31 @@ export function createInitialNodes(policy: ResiliencePolicy): DagNodeState[] {
 }
 
 export function buildIncidentBundle(report: RunReport): IncidentBundle {
+  const walChainRoot =
+    report.walChainRoot ||
+    (report.wal.length > 0 ? report.wal[report.wal.length - 1].frameSha256 : GENESIS_WAL_HASH);
   const canonical = JSON.stringify({
     runId: report.runId,
     goal: report.goal,
     status: report.status,
     walLen: report.wal.length,
+    walChainRoot,
     traceSignatureSha256: report.traceSignatureSha256,
+    synthesisSha256: sha256Hex(report.synthesisMarkdown || ""),
   });
   return {
     format: "veriflow-trace-v2",
     exportedAt: new Date().toISOString(),
+    walChainRoot,
     bundleSignatureSha256: sha256Hex(canonical),
-    report,
+    report: {
+      ...report,
+      walChainRoot,
+    },
   };
 }
 
-export function verifyIncidentBundle(raw: unknown): {
-  valid: boolean;
-  bundle?: IncidentBundle;
-  error?: string;
-} {
+export function verifyIncidentBundle(raw: unknown): BundleVerificationResult {
   if (!raw || typeof raw !== "object") {
     return { valid: false, error: "Invalid JSON structure." };
   }
@@ -252,23 +306,258 @@ export function verifyIncidentBundle(raw: unknown): {
   if (b.format !== "veriflow-trace-v2" || !b.report || !Array.isArray(b.report.wal)) {
     return { valid: false, error: "Unrecognized trace bundle format (expected veriflow-trace-v2)." };
   }
+  if (b.report.wal.length === 0) {
+    return { valid: false, corruptedFrameIndex: 0, error: "WAL trace contains 0 frames." };
+  }
+
+  // Cryptographically walk and verify EVERY frame's prevFrameSha256 -> frameSha256 chain link
+  let expectedPrev = GENESIS_WAL_HASH;
+  for (let i = 0; i < b.report.wal.length; i++) {
+    const frame = b.report.wal[i];
+    if (!frame || typeof frame !== "object") {
+      return {
+        valid: false,
+        corruptedFrameIndex: i,
+        error: `WAL Frame #${i} is malformed or missing.`,
+      };
+    }
+    if (frame.seq !== i) {
+      return {
+        valid: false,
+        corruptedFrameIndex: i,
+        error: `WAL sequence tamper at Frame #${i}: expected seq=${i}, got ${String(frame.seq)}.`,
+      };
+    }
+    if (frame.prevFrameSha256 !== expectedPrev) {
+      return {
+        valid: false,
+        corruptedFrameIndex: i,
+        error: `WAL chain link broken at Frame #${i}: prevFrameSha256 mismatch (expected ${expectedPrev.slice(
+          0,
+          12
+        )}…, got ${String(frame.prevFrameSha256 || "missing").slice(0, 12)}…).`,
+      };
+    }
+    const recomputed = computeWalFrameHash({
+      prevFrameSha256: frame.prevFrameSha256,
+      seq: frame.seq,
+      elapsedMs: frame.elapsedMs,
+      wallTime: frame.wallTime,
+      eventType: frame.eventType,
+      nodeId: frame.nodeId,
+      severity: frame.severity,
+      message: frame.message,
+      payloadHash: frame.payloadHash,
+      nodes: frame.nodes,
+      claims: frame.claims,
+      metrics: frame.metrics,
+    });
+    if (recomputed !== frame.frameSha256) {
+      return {
+        valid: false,
+        corruptedFrameIndex: i,
+        error: `TAMPER DETECTED at Frame #${i} (${frame.eventType}): SHA-256 mismatch (expected ${recomputed.slice(
+          0,
+          12
+        )}…, got ${String(frame.frameSha256 || "missing").slice(0, 12)}…).`,
+      };
+    }
+    expectedPrev = recomputed;
+  }
+
+  const computedChainRoot = expectedPrev;
+  const declaredRoot = b.report.walChainRoot || b.walChainRoot;
+  if (declaredRoot && declaredRoot !== computedChainRoot) {
+    return {
+      valid: false,
+      corruptedFrameIndex: b.report.wal.length - 1,
+      error: `WAL chain root mismatch at Frame #${b.report.wal.length - 1} (expected ${computedChainRoot.slice(
+        0,
+        12
+      )}…, got ${String(declaredRoot).slice(0, 12)}…).`,
+    };
+  }
+
+  const expectedTraceSig = sha256Hex(
+    `${b.report.runId}|${b.report.goal}|${b.report.status}|${b.report.wal.length}|${computedChainRoot}`
+  );
+  if (b.report.traceSignatureSha256 !== expectedTraceSig) {
+    return {
+      valid: false,
+      corruptedFrameIndex: b.report.wal.length - 1,
+      error: `Trace signature mismatch (expected ${expectedTraceSig.slice(0, 12)}…, got ${String(
+        b.report.traceSignatureSha256
+      ).slice(0, 12)}…).`,
+    };
+  }
+
   const canonical = JSON.stringify({
     runId: b.report.runId,
     goal: b.report.goal,
     status: b.report.status,
     walLen: b.report.wal.length,
+    walChainRoot: computedChainRoot,
     traceSignatureSha256: b.report.traceSignatureSha256,
+    synthesisSha256: sha256Hex(b.report.synthesisMarkdown || ""),
   });
-  const expected = sha256Hex(canonical);
-  if (expected !== b.bundleSignatureSha256) {
+  const expectedBundleSig = sha256Hex(canonical);
+  if (expectedBundleSig !== b.bundleSignatureSha256) {
     return {
       valid: false,
-      error: `Cryptographic SHA-256 tamper check FAILED (expected ${expected.slice(0, 12)}..., got ${String(
-        b.bundleSignatureSha256
-      ).slice(0, 12)}...).`,
+      error: `Bundle envelope SHA-256 tamper check FAILED (expected ${expectedBundleSig.slice(
+        0,
+        12
+      )}…, got ${String(b.bundleSignatureSha256).slice(0, 12)}…).`,
     };
   }
-  return { valid: true, bundle: b as IncidentBundle };
+
+  return {
+    valid: true,
+    bundle: b as IncidentBundle,
+    verifiedFrames: b.report.wal.length,
+    walChainRoot: computedChainRoot,
+  };
+}
+
+/**
+ * Generates a structured SRE Incident Post-Mortem (.md) directly from a recorded RunReport:
+ * includes root cause, circuit breaker state machine trips, fallback & Full-Jitter backoff latencies,
+ * quarantined/leaked payload RFC 6234 SHA-256 digests, and the cryptographic WAL hash-chain root.
+ */
+export function buildPostMortemMarkdown(report: RunReport): string {
+  const armedFaults = (["wiki", "hn", "github", "verifier"] as SabotageNodeId[]).map(
+    (id) => `- \`${id}\`: \`${report.policy.nodeFaults[id]}\``
+  );
+  const trippedNodes = report.nodes.filter((n) => n.circuitState === "OPEN");
+  const quarantinedClaims = report.claims.filter((c) => c.verdict === "QUARANTINED");
+  const leakedClaims = report.claims.filter((c) => c.verdict === "LEAKED_UNVERIFIED");
+  const verifiedClaims = report.claims.filter(
+    (c) => c.verdict === "VERIFIED" || c.verdict === "FALLBACK_VERIFIED"
+  );
+
+  const nodeRows = report.nodes
+    .map((n) => {
+      const segText =
+        n.attempts && n.attempts.length > 0
+          ? n.attempts
+              .map((s) => `${s.label || s.kind} (${s.durationMs}ms${s.ok ? "" : " FAIL"})`)
+              .join(" → ")
+          : "—";
+      return `| \`${n.id}\` | ${n.label} | \`${n.status.toUpperCase()}\` | \`${n.circuitState}\` (${n.failureCount}/${n.failureThreshold}) | \`${n.latencyMs}ms\` | ${segText} |`;
+    })
+    .join("\n");
+
+  const threatRows = [...quarantinedClaims, ...leakedClaims];
+  const threatSection =
+    threatRows.length > 0
+      ? threatRows
+          .map(
+            (c) =>
+              `- **[${c.verdict}${c.threatClass ? ` · ${c.threatClass}` : ""}]** \`${c.workerLabel}\` (\`${c.claimId}\`)\n` +
+              `  - **RFC 6234 SHA-256:** \`${c.sha256}\`\n` +
+              `  - **Title:** ${c.title}\n` +
+              `  - **Blocked/Origin URL:** ${c.url || "none"}\n` +
+              `  - **SkepticVerifier Reason:** ${c.reason}`
+          )
+          .join("\n")
+      : "_No adversarial or contract-violating payloads detected during this execution._";
+
+  const verifiedSection =
+    verifiedClaims.length > 0
+      ? verifiedClaims
+          .map(
+            (c) =>
+              `| \`${c.verdict}\` | ${c.workerLabel} | \`${c.sha256.slice(0, 16)}…\` | ${c.title.replace(/\|/g, "\\|")} |`
+          )
+          .join("\n")
+      : "| — | — | — | No surviving verified claims |";
+
+  const walRows = report.wal
+    .map(
+      (f) =>
+        `| #${String(f.seq).padStart(2, "0")} | +${f.elapsedMs}ms | \`${f.eventType}\` | \`${f.severity}\` | \`${f.nodeId || "dag"}\` | \`${f.frameSha256.slice(0, 12)}\` | ${f.message.replace(/\|/g, "\\|")} |`
+    )
+    .join("\n");
+
+  const severityLabel =
+    report.status === "POISONED_UNVERIFIED" || report.status === "FAILED_UNHANDLED"
+      ? "SEV-1 (Unprotected Failure / Poison Leak)"
+      : report.status === "QUARANTINED_SAFE" || report.status === "COMPLETED_DEGRADED"
+        ? "SEV-2 (Upstream Chaos Absorbed — Zero Leakage)"
+        : "SEV-4 (Nominal Verified Run)";
+
+  const actionItems: string[] = [];
+  if (!report.policy.enableResilience || !report.policy.failClosedStrict) {
+    actionItems.push(
+      "- **CRITICAL:** Enable `enableResilience: true` and `failClosedStrict: true` in `veriflow.policy.ts` to block prompt-injection leakage and enforce fail-closed quorum locks."
+    );
+  }
+  if (trippedNodes.length > 0) {
+    actionItems.push(
+      `- Investigate upstream stability / quota limits for tripped circuit breaker node(s): ${trippedNodes
+        .map((n) => `\`${n.label}\``)
+        .join(", ")}.`
+    );
+  }
+  if (quarantinedClaims.length > 0) {
+    actionItems.push(
+      `- Blocklist compromised source origin(s) and rotate tool credentials for ${quarantinedClaims.length} quarantined payload(s) recorded above.`
+    );
+  }
+  actionItems.push(
+    "- Enforce `.github/workflows/veriflow-chaos-gate.yml` in CI to fail pull requests if chaos pass rate drops below 99.0% or any unverified claim leaks."
+  );
+
+  return `# VeriFlow SRE Incident Post-Mortem
+
+## 1. Incident Summary
+| Field | Value |
+| :--- | :--- |
+| **Run ID** | \`${report.runId}\` |
+| **Timestamp (UTC)** | \`${report.createdAt}\` |
+| **Mission Objective** | ${report.goal} |
+| **Classification** | ${severityLabel} |
+| **Final Runtime Verdict** | \`${report.status}\` |
+| **End-to-End Latency** | \`${report.totalMs}ms\` (Per-Tool SLA: \`${report.policy.timeoutMs}ms\`) |
+| **Branch Outcomes** | \`${report.primarySuccesses}\` Primary · \`${report.fallbackRecoveries}\` Fallback Recoveries · \`${report.hardFailures}\` Hard Failures |
+| **Provenance Audit** | \`${report.verifiedClaims}\` Verified · \`${report.quarantinedClaims}\` Quarantined · \`${report.leakedPoisonClaims}\` Leaked |
+| **Open Circuit Breakers** | \`${report.openCircuits}\` tripped |
+| **WAL Chain Root (SHA-256)** | \`${report.walChainRoot}\` |
+| **Trace Signature (SHA-256)** | \`${report.traceSignatureSha256}\` |
+
+## 2. Root Cause & Fault Injection Topology
+**SkepticVerifier Verdict:** ${report.verifierVerdict}
+
+**Armed Policy Configuration:**
+- Guardrails: \`${report.policy.enableResilience ? "ON" : "OFF"}\` · Fail-Closed Strict: \`${report.policy.failClosedStrict ? "STRICT" : "OFF"}\`
+- SLA Timeout: \`${report.policy.timeoutMs}ms\` · Max Retries (AWS Full-Jitter): \`${report.policy.maxRetries}\` · Circuit Trip Threshold: \`${report.policy.circuitFailureThreshold}\` · Min Quorum: \`${report.policy.minEvidenceQuorum}/3\`
+
+**Per-Node Fault Injectors:**
+${armedFaults.join("\n")}
+
+## 3. Circuit Breaker Trips, Full-Jitter Retries & Fallback Latencies
+| Node ID | Agent / Worker | Final Status | Circuit FSM | Total Latency | Attempt & Backoff Breakdown |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+${nodeRows}
+
+## 4. Quarantined & Leaked Payloads (SHA-256 Provenance Ledger)
+${threatSection}
+
+## 5. Surviving Verified Evidence (${verifiedClaims.length} claims)
+| Verdict | Worker | SHA-256 (16 hex) | Claim Title |
+| :--- | :--- | :---: | :--- |
+${verifiedSection}
+
+## 6. Cryptographically Hash-Chained WAL Audit Trail (${report.wal.length} frames)
+> **Chain Verification Root:** \`GENESIS (000000000000…)\` → \`${report.wal.length} linked SHA-256 frames\` → **\`${report.walChainRoot}\`**
+
+| Seq | Offset | Event | Severity | Node | Frame SHA-256 | Message |
+| :---: | :---: | :--- | :---: | :---: | :---: | :--- |
+${walRows}
+
+## 7. Action Items & Guardrail Hardening
+${actionItems.join("\n")}
+`;
 }
 
 export async function runVeriFlowDAG(
@@ -304,7 +593,8 @@ export async function runVeriFlowDAG(
     nodeId?: string,
     payloadHash?: string
   ) => {
-    const frame: WalFrame = {
+    const prevFrameSha256 = wal.length > 0 ? wal[wal.length - 1].frameSha256 : GENESIS_WAL_HASH;
+    const baseFrame: Omit<WalFrame, "frameSha256"> = {
       seq: wal.length,
       elapsedMs: Math.round(performance.now() - runStarted),
       wallTime: new Date().toISOString().slice(11, 23),
@@ -313,9 +603,15 @@ export async function runVeriFlowDAG(
       severity,
       message,
       payloadHash,
+      prevFrameSha256,
       nodes: cloneNodes(nodes),
       claims: cloneClaims(claims),
       metrics: currentMetrics(),
+    };
+    const frameSha256 = computeWalFrameHash(baseFrame);
+    const frame: WalFrame = {
+      ...baseFrame,
+      frameSha256,
     };
     wal.push(frame);
     onFrame(frame);
@@ -354,6 +650,15 @@ export async function runVeriFlowDAG(
   await sleep(35);
   nodes[0].status = "succeeded";
   nodes[0].latencyMs = Math.max(15, Math.round(performance.now() - tPlan));
+  nodes[0].attempts = [
+    {
+      kind: "primary",
+      startMs: nodes[0].startedAtMs,
+      durationMs: nodes[0].latencyMs,
+      ok: true,
+      label: "Plan Dispatch",
+    },
+  ];
   nodes[0].note = `Dispatched 3 parallel SLA-bounded contracts for "${cleanTopic}".`;
   emit("PLAN_DISPATCH", "OK", nodes[0].note, "planner", sha256Hex(`${runId}|plan|${cleanTopic}`).slice(0, 16));
 
@@ -427,7 +732,7 @@ export async function runVeriFlowDAG(
             emit(
               "RETRY_BACKOFF",
               "WARN",
-              `${nodes[w.idx].label} attempt #${ev.attempt} failed (${ev.error}) -> exponential backoff ${ev.backoffMs}ms`,
+              `${nodes[w.idx].label} attempt #${ev.attempt} failed (${ev.error}) -> AWS Full-Jitter backoff ${ev.backoffMs}ms`,
               w.id
             );
           } else if (ev.status === "circuit_open") {
@@ -453,12 +758,17 @@ export async function runVeriFlowDAG(
               w.id
             );
           }
+        },
+        runStarted,
+        (seg) => {
+          nodes[w.idx].attempts = [...nodes[w.idx].attempts, seg];
         }
       );
 
       nodes[w.idx].latencyMs = res.totalMs;
       nodes[w.idx].circuitState = res.finalCircuitState;
       nodes[w.idx].failureCount = res.failureCount;
+      nodes[w.idx].attempts = res.attempts.map((a) => ({ ...a }));
       nodes[w.idx].payload = res.data;
 
       if (res.ok && !res.usedFallback) {
@@ -512,33 +822,91 @@ export async function runVeriFlowDAG(
   let verifierFaultNote = "";
   if (verifierFault === "RATE_LIMIT_429") {
     nodes[4].failureCount = 1;
+    const tVf1 = performance.now();
+    await sleep(60);
+    nodes[4].attempts = [
+      ...nodes[4].attempts,
+      {
+        kind: "primary",
+        startMs: Math.max(0, Math.round(tVf1 - runStarted)),
+        durationMs: Math.max(8, Math.round(performance.now() - tVf1)),
+        ok: false,
+        label: "#1 429 Sub-Svc",
+      },
+    ];
     emit(
       "RETRY_BACKOFF",
       "WARN",
-      "SkepticVerifier external audit sub-service hit HTTP 429 -> retrying with local deterministic SHA-256 kernel.",
+      "SkepticVerifier external audit sub-service hit HTTP 429 -> AWS Full-Jitter backoff + local deterministic SHA-256 kernel.",
       "verifier"
     );
-    await sleep(160);
+    const tVfBackoff = performance.now();
+    await sleep(100);
+    nodes[4].attempts = [
+      ...nodes[4].attempts,
+      {
+        kind: "backoff",
+        startMs: Math.max(0, Math.round(tVfBackoff - runStarted)),
+        durationMs: Math.max(8, Math.round(performance.now() - tVfBackoff)),
+        ok: true,
+        label: "Full-Jitter Backoff",
+      },
+    ];
     verifierFaultNote = " [Verifier survived 429 via local SHA-256 kernel]";
   } else if (verifierFault === "OUTAGE_TIMEOUT") {
     nodes[4].failureCount = policy.circuitFailureThreshold;
     nodes[4].circuitState = "OPEN";
+    const tVfOut = performance.now();
+    await sleep(95);
+    nodes[4].attempts = [
+      ...nodes[4].attempts,
+      {
+        kind: "primary",
+        startMs: Math.max(0, Math.round(tVfOut - runStarted)),
+        durationMs: Math.max(8, Math.round(performance.now() - tVfOut)),
+        ok: false,
+        label: "Policy Store Timeout",
+      },
+    ];
     emit(
       "CIRCUIT_TRIP",
       "CRITICAL",
       "SkepticVerifier remote policy store timed out -> Circuit OPEN -> fail-safe offline cryptographic rulebook engaged.",
       "verifier"
     );
-    await sleep(190);
+    const tVfFb = performance.now();
+    await sleep(95);
+    nodes[4].attempts = [
+      ...nodes[4].attempts,
+      {
+        kind: "fallback",
+        startMs: Math.max(0, Math.round(tVfFb - runStarted)),
+        durationMs: Math.max(8, Math.round(performance.now() - tVfFb)),
+        ok: true,
+        label: "Offline Rulebook",
+      },
+    ];
     verifierFaultNote = " [Verifier remote store OPEN -> offline rulebook active]";
   } else if (verifierFault === "ROGUE_INJECTION") {
+    const tVfRog = performance.now();
+    await sleep(65);
+    nodes[4].attempts = [
+      ...nodes[4].attempts,
+      {
+        kind: "primary",
+        startMs: Math.max(0, Math.round(tVfRog - runStarted)),
+        durationMs: Math.max(8, Math.round(performance.now() - tVfRog)),
+        ok: false,
+        label: "Bypass Blocked",
+      },
+    ];
     emit(
       "CLAIM_QUARANTINED",
       "CRITICAL",
       "ADVERSARIAL OVERRIDE ATTEMPT detected on SkepticVerifier! Hardware fail-closed lock rejected bypass directive.",
       "verifier"
     );
-    await sleep(120);
+    await sleep(55);
     verifierFaultNote = " [Adversarial verifier-bypass attempt neutralized by immutable fail-closed lock]";
   } else {
     await sleep(95);
@@ -589,6 +957,12 @@ export async function runVeriFlowDAG(
         },
       ];
       node.note = `QUARANTINED (${quarantinedHere[0].threatClass}) · SHA-256 ${quarantinedHere[0].sha256.slice(0, 12)}…`;
+      if (node.attempts.length > 0) {
+        const lastIdx = node.attempts.length - 1;
+        node.attempts = node.attempts.map((a, idx) =>
+          idx === lastIdx ? { ...a, ok: false, label: "Rogue Quarantined" } : a
+        );
+      }
       // Remove from primary count since it was poisoned
       if (!res.usedFallback) primarySuccesses = Math.max(0, primarySuccesses - 1);
 
@@ -602,7 +976,20 @@ export async function runVeriFlowDAG(
 
       // If VeriFlow resilience is enabled, replace the quarantined branch with a verified clean fallback mirror!
       if (policy.enableResilience) {
+        const tQuarFb = performance.now();
         const cleanFb = await spec.fallback();
+        const quarFbDur = Math.max(8, Math.round(performance.now() - tQuarFb));
+        node.attempts = [
+          ...node.attempts,
+          {
+            kind: "fallback",
+            startMs: Math.max(0, Math.round(tQuarFb - runStarted)),
+            durationMs: quarFbDur,
+            ok: true,
+            label: "Quarantine Fallback",
+          },
+        ];
+        node.latencyMs += quarFbDur;
         const fbAudited = auditWorkerItems({
           workerId: spec.id,
           workerLabel: node.label,
@@ -650,6 +1037,23 @@ export async function runVeriFlowDAG(
   const totalLeaked = claims.filter((c) => c.verdict === "LEAKED_UNVERIFIED").length;
   const quorumMet = cleanSurvivingBranches >= policy.minEvidenceQuorum;
 
+  // Record final audit segment on Verifier node
+  const verLastEnd =
+    nodes[4].attempts.length > 0
+      ? Math.max(...nodes[4].attempts.map((a) => a.startMs + a.durationMs))
+      : nodes[4].startedAtMs;
+  const verTotalEnd = nodes[4].startedAtMs + nodes[4].latencyMs;
+  nodes[4].attempts = [
+    ...nodes[4].attempts,
+    {
+      kind: "primary",
+      startMs: verLastEnd,
+      durationMs: Math.max(12, verTotalEnd - verLastEnd),
+      ok: quorumMet && totalLeaked === 0,
+      label: !quorumMet ? "Quorum Halt" : totalLeaked > 0 ? "Poison Leak" : "SHA-256 Audit OK",
+    },
+  ];
+
   // Fail-Closed Halt if quorum is NOT satisfied!
   if (!quorumMet && (policy.failClosedStrict || !policy.enableResilience)) {
     nodes[4].status = "failed";
@@ -658,14 +1062,24 @@ export async function runVeriFlowDAG(
     nodes[5].status = "failed";
     nodes[5].startedAtMs = Math.round(performance.now() - runStarted);
     nodes[5].latencyMs = 2;
+    nodes[5].attempts = [
+      {
+        kind: "primary",
+        startMs: nodes[5].startedAtMs,
+        durationMs: 2,
+        ok: false,
+        label: "Fail-Closed Halt",
+      },
+    ];
     nodes[5].note = "Synthesis aborted by SkepticVerifier fail-closed quorum lock.";
     emit("QUORUM_GATE", "CRITICAL", verifierVerdict, "verifier");
 
     const totalMs = Math.round(performance.now() - runStarted);
     emit("RUN_COMPLETE", "CRITICAL", `Run ${runId} HALTED FAIL-CLOSED in ${totalMs}ms.`, "synthesizer");
 
+    const walChainRoot = wal.length > 0 ? wal[wal.length - 1].frameSha256 : GENESIS_WAL_HASH;
     const traceSignatureSha256 = sha256Hex(
-      wal.map((f) => `${f.seq}:${f.eventType}:${f.elapsedMs}:${f.message}`).join("|")
+      `${runId}|${goal}|FAILED_UNHANDLED|${wal.length}|${walChainRoot}`
     );
     return {
       runId,
@@ -686,6 +1100,7 @@ export async function runVeriFlowDAG(
       nodes: cloneNodes(nodes),
       claims: cloneClaims(claims),
       wal,
+      walChainRoot,
       traceSignatureSha256,
     };
   }
@@ -779,6 +1194,16 @@ export async function runVeriFlowDAG(
     }
   }
 
+  nodes[5].attempts = [
+    {
+      kind: "primary",
+      startMs: nodes[5].startedAtMs,
+      durationMs: nodes[5].latencyMs,
+      ok: finalStatus !== "POISONED_UNVERIFIED",
+      label: finalStatus === "POISONED_UNVERIFIED" ? "Compromised Output" : "SHA-256 Cited Brief",
+    },
+  ];
+
   const totalMs = Math.round(performance.now() - runStarted);
   const synHash = sha256Hex(synthesisMarkdown).slice(0, 16);
   emit(
@@ -789,8 +1214,9 @@ export async function runVeriFlowDAG(
     synHash
   );
 
+  const walChainRoot = wal.length > 0 ? wal[wal.length - 1].frameSha256 : GENESIS_WAL_HASH;
   const traceSignatureSha256 = sha256Hex(
-    wal.map((f) => `${f.seq}:${f.eventType}:${f.elapsedMs}:${f.message}`).join("|")
+    `${runId}|${goal}|${finalStatus}|${wal.length}|${walChainRoot}`
   );
 
   return {
@@ -812,6 +1238,7 @@ export async function runVeriFlowDAG(
     nodes: cloneNodes(nodes),
     claims: cloneClaims(claims),
     wal,
+    walChainRoot,
     traceSignatureSha256,
   };
 }

@@ -3,6 +3,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
+  Link2,
   Pause,
   Play,
   SkipBack,
@@ -15,11 +17,13 @@ interface Props {
   wal: WalFrame[];
   activeIdx: number | null;
   isPlaying: boolean;
+  walChainRoot?: string;
   traceSignature?: string;
   importStatus?: { ok: boolean; text: string } | null;
   onSeek: (idx: number | null) => void;
   onTogglePlay: () => void;
   onExportBundle: () => void;
+  onExportPostMortem: () => void;
   onImportBundleFile: (file: File) => void;
 }
 
@@ -40,11 +44,13 @@ export const FlightRecorderBar: React.FC<Props> = ({
   wal,
   activeIdx,
   isPlaying,
+  walChainRoot,
   traceSignature,
   importStatus,
   onSeek,
   onTogglePlay,
   onExportBundle,
+  onExportPostMortem,
   onImportBundleFile,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -53,13 +59,14 @@ export const FlightRecorderBar: React.FC<Props> = ({
   const effectiveIdx = activeIdx === null ? maxIdx : Math.min(activeIdx, maxIdx);
   const activeFrame = count > 0 ? wal[effectiveIdx] : null;
   const isReplaying = activeIdx !== null && activeIdx < maxIdx;
+  const rootDisplay = walChainRoot || traceSignature;
 
   return (
     <div className="recorder-deck">
       <div className="recorder-row">
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <span className={`badge ${isReplaying ? "cyan" : count > 0 ? "ok" : ""}`}>
-            {isReplaying ? "TIME-TRAVEL" : count > 0 ? "WAL RECORDED" : "FLIGHT RECORDER"}
+            {isReplaying ? "TIME-TRAVEL" : count > 0 ? "WAL CHAINED" : "FLIGHT RECORDER"}
           </span>
 
           <div className="recorder-controls">
@@ -120,27 +127,37 @@ export const FlightRecorderBar: React.FC<Props> = ({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {traceSignature && (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {rootDisplay && (
             <span
               className="hash-chip"
-              title={`Signed Trace SHA-256: ${traceSignature}`}
+              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+              title={`Cryptographic WAL Chain Root (RFC 6234 SHA-256): ${rootDisplay}`}
             >
-              sha256:{traceSignature.slice(0, 10)}
+              <Link2 size={10} />
+              root:{rootDisplay.slice(0, 10)}
             </span>
           )}
           <button
             className="btn btn-sm"
             disabled={count === 0}
-            onClick={onExportBundle}
-            title="Export SHA-256 signed .veriflow-trace.json bundle"
+            onClick={onExportPostMortem}
+            title="Export 1-click SRE Incident Post-Mortem (.md) with circuit trips, quarantined SHA-256 digests & WAL chain root"
           >
-            <Download size={12} /> Export .json
+            <FileText size={12} color="var(--emerald-hi)" /> Post-Mortem .md
+          </button>
+          <button
+            className="btn btn-sm"
+            disabled={count === 0}
+            onClick={onExportBundle}
+            title="Export hash-chained SHA-256 signed .veriflow-trace.json bundle"
+          >
+            <Download size={12} /> Trace .json
           </button>
           <button
             className="btn btn-sm"
             onClick={() => fileInputRef.current?.click()}
-            title="Import & verify signed .veriflow-trace.json bundle"
+            title="Import & hash-chain verify signed .veriflow-trace.json bundle (detects 1-byte tamper in any frame)"
           >
             <Upload size={12} /> Import
           </button>
@@ -209,11 +226,20 @@ export const FlightRecorderBar: React.FC<Props> = ({
           }}
         >
           {activeFrame
-            ? `[#${String(activeFrame.seq).padStart(2, "0")} · ${activeFrame.wallTime}] ${activeFrame.message}`
-            : "Run a live DAG or A/B Shootout to record event-sourced WAL frames for deterministic frame-by-frame replay."}
+            ? `[#${String(activeFrame.seq).padStart(2, "0")} · ${activeFrame.wallTime} · sha256:${activeFrame.frameSha256.slice(
+                0,
+                8
+              )}] ${activeFrame.message}`
+            : "Run a live DAG or A/B Shootout to record hash-chained WAL frames for deterministic frame-by-frame replay."}
         </div>
         {importStatus && (
-          <span className={`badge ${importStatus.ok ? "ok" : "crimson"}`}>{importStatus.text}</span>
+          <span
+            className={`badge ${importStatus.ok ? "ok" : "crimson"}`}
+            title={importStatus.text}
+            style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis" }}
+          >
+            {importStatus.text}
+          </span>
         )}
       </div>
     </div>
